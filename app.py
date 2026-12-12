@@ -1428,8 +1428,23 @@ def _mise_a_jour_ytdlp(premiere_attente=120, toutes=24 * 3600):
         time.sleep(toutes)
 
 
+def _rangement_arrivee(premiere_attente=300, toutes=1800):
+    """Range « Musique-arrivee » (morceaux de Downtify) comme la Musique, toutes les 30 minutes (outils/ranger_arrivee.py,
+    dans un processus à part, priorité basse). Journal : /var/log/mouflip-arrivee.log."""
+    time.sleep(premiere_attente)
+    while True:
+        try:
+            with open("/var/log/mouflip-arrivee.log", "a") as journal:
+                subprocess.run(["nice", "-n", "10", sys.executable, str(BASE_DIR / "outils" / "ranger_arrivee.py")],
+                               cwd=BASE_DIR, stdout=journal, stderr=subprocess.STDOUT, timeout=6 * 3600)
+        except Exception as e:
+            logger.error("Rangement de Musique-arrivee : %s", e)
+        time.sleep(toutes)
+
+
 if __name__ == "__main__":
     travaux.demarrer()
+    threading.Thread(target=_rangement_arrivee, daemon=True, name="rangement-arrivee").start()
     sons.demarrer()
     threading.Thread(target=_mise_a_jour_ytdlp, daemon=True, name="maj-ytdlp").start()
     redemarrage.verifier(BASE_DIR, "MouFlip", BASE_DIR / "data" / "mouflip.log", lambda t: None)
