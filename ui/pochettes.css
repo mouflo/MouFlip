@@ -1,0 +1,26 @@
+/* 🎨 Pochettes des morceaux arrivés : même style que la fiche d'un groupe de la bibliothèque (#biblio), propositions en grand */
+#poch { position:fixed; inset:0; z-index:100; background:var(--bg, #121315); overflow-y:auto; display:none; -webkit-overflow-scrolling:touch; }
+#poch.ouvert { display:block; }
+#poch button.vign { background:#1b1d20 !important; color:#eceff3 !important; border:2px solid #3a3f45 !important; box-shadow:none !important; font-weight:400 !important; }
+#poch button.vign:hover { border-color:#6b737c !important; }
+#poch button.vign.sel { border-color:var(--accent) !important; background:#1d2a1f !important; }
+#poch button.vign small { display:block; padding:7px 8px 8px; font-size:.8rem; line-height:1.35; color:#eceff3 !important; background:transparent !important; }
+#poch .vign .src { display:inline-block; padding:1px 8px; border-radius:10px; font-weight:700; font-size:.74rem; background:#27384d; color:#d3e6ff; }
+#poch .vign .src.toi { background:#4a3d1e; color:#fbefd0; }
+#poch .vign .actu { color:#a6e49f; font-weight:700; }
+#poch .vign .dim { display:block; color:#aeb5bd; font-size:.72rem; margin-top:2px; }
+#poch .vign .coche { background:var(--accent); }
+#poch .vign.carre { width:170px; } #poch .vign.carre img { height:170px; object-fit:cover; }
+#poch .bande { flex-wrap:wrap; overflow:visible; }
+@media (max-width:560px) { #poch .vign.carre { width:calc(50% - 6px); } #poch .vign.carre img { height:auto; aspect-ratio:1; } }
+#poch .btn { min-height:44px; }
+.poch-outils { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:8px 0 4px; }
+.poch-filtre { display:flex; gap:6px; align-items:center; font-size:.88rem; cursor:pointer; }
+.poch-filtre input { width:18px; height:18px; }
+.bib-pills i.p-douteuse { background:rgba(230,120,50,.22); color:#f2b27a; }
+.bib-pills i.p-ok { background:rgba(82,181,75,.18); color:#9bdc95; }
+.poch-morceaux { margin:6px 0 0 18px; padding:0; font-size:.82rem; color:var(--muted); word-break:break-word; }
+#pochListe button.bib-carte { background:#1b1d20 !important; color:#eceff3 !important; border:1px solid #3a3f45 !important; box-shadow:none !important; font-weight:400 !important; }
+#pochListe button.bib-carte:hover { border-color:var(--accent) !important; }
+#pochListe button.bib-carte .muted { color:#aeb5bd !important; }
+#pochListe button.bib-carte b { color:#eceff3 !important; }

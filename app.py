@@ -22,7 +22,7 @@ from src.config import load_config, load_secrets_env
 BASE_DIR = Path(__file__).resolve().parent
 load_secrets_env()
 
-from src import bibliotheque, playlists, sons, audio, chaines, convention, emby_artistes, existants, formats, images_perso, noms, sources, telechargement, travaux, ytcookies
+from src import bibliotheque, playlists, pochettes, sons, audio, chaines, convention, emby_artistes, existants, formats, images_perso, noms, sources, telechargement, travaux, ytcookies
 from src.emby_client import EmbyClient
 from src.netfix import repair_urllib3
 
@@ -882,6 +882,71 @@ def api_bibliotheque_identifier(id_):
     return jsonify(bibliotheque.fiche(g)) if g else jsonify({"ok": True})
 
 
+# ------------------------------------------------------------------ 🎨 Pochettes des morceaux arrivés (dossier d'un téléchargeur comme Downtify)
+def _racine_arrivee() -> str:
+    return str((CONFIG.get("pochettes") or {}).get("dossier") or Path(_racine_musique()).parent / "Musique-arrivee")
+
+
+def _poch(fn, *a, **k):
+    try:
+        return jsonify(fn(*a, **k))
+    except pochettes.PochetteErreur as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.route("/api/pochettes")
+def api_pochettes():
+    return jsonify(pochettes.lister())
+
+
+@app.route("/api/pochettes/controler", methods=["POST"])
+def api_pochettes_controler():
+    lance = pochettes.controler(bool((request.get_json(silent=True) or {}).get("tout")))
+    return jsonify({"lance": lance, "controle": pochettes.lister()["controle"]})
+
+
+@app.route("/api/pochettes/<aid>")
+def api_pochettes_fiche(aid):
+    return _poch(pochettes.fiche, aid, request.args.get("actualiser") == "1")
+
+
+@app.route("/api/pochettes/<aid>/actuelle")
+def api_pochettes_actuelle(aid):
+    from flask import Response
+    try:
+        a = pochettes._trouver(aid)
+    except pochettes.PochetteErreur as e:
+        return jsonify({"error": str(e)}), 404
+    octets = pochettes.pochette_actuelle(a["dossier"])
+    if not octets:
+        return jsonify({"error": "Pas de pochette."}), 404
+    return Response(octets, mimetype="image/png" if octets[:4] == b"\x89PNG" else "image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/api/pochettes/<aid>/perso/<nom>")
+def api_pochettes_perso(aid, nom):
+    from flask import send_file
+    p = pochettes.chemin_perso(aid, nom)
+    return send_file(p, mimetype="image/jpeg") if p else (jsonify({"error": "Image introuvable."}), 404)
+
+
+@app.route("/api/pochettes/<aid>/image", methods=["POST"])
+def api_pochettes_image(aid):
+    """Ajoute une image à la main (fichier ou adresse d'Internet) : elle devient une proposition « toi »."""
+    envoye = request.files.get("fichier")
+    lien = request.form.get("lien", "").strip()
+    if envoye and envoye.filename:
+        return _poch(pochettes.ajouter_perso, aid, octets=envoye.read(pochettes.MAX_OCTETS + 1))
+    if lien:
+        return _poch(pochettes.ajouter_perso, aid, lien=lien)
+    return jsonify({"error": "Choisis un fichier ou colle l'adresse d'une image."}), 400
+
+
+@app.route("/api/pochettes/<aid>/appliquer", methods=["POST"])
+def api_pochettes_appliquer(aid):
+    return _poch(pochettes.appliquer, aid, str((request.get_json(silent=True) or {}).get("url", "")))
+
+
 @app.route("/api/existant")
 def api_existant():
     """Montre une image DÉJÀ présente dans « Video clip » (pour la comparer aux propositions). Seulement un .jpg/.png situé sous le dossier des clips."""
@@ -1342,6 +1407,7 @@ images_perso.configurer(BASE_DIR / "data")
 (BASE_DIR / "data" / "bibliotheque").mkdir(parents=True, exist_ok=True)
 bibliotheque.configurer(BASE_DIR / "data" / "bibliotheque", lambda: DOSSIER_CLIPS, lambda: _racine_musique(), EMBY, lambda mbid: _groupe_complet(mbid),
                         lambda rg, groupe, album: travaux.couvertures_fn(rg, groupe, album) if travaux.couvertures_fn else [])
+pochettes.configurer(BASE_DIR / "data" / "pochettes", _racine_arrivee, sources.images_fanart, sources.couvertures_externes, images_perso.telecharger, sources._get)
 travaux.emby_artiste_fn = lambda nom: emby_artistes.chercher(EMBY, nom)
 travaux.apres_rangement_fn = lambda c: _son_apres_clip(c)
 sons.configurer(BASE_DIR / "data", lambda: _racine_musique(), lambda: DOSSIER_CLIPS, _reglage_son, lambda: AUDIO["cible_db"], EMBY, sources.piste_dans_album, ecriture=False)

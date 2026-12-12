@@ -10,6 +10,7 @@
 <script src="/ui/mou-ui.js?v={{ version|urlencode }}" defer></script>
 <link rel="stylesheet" href="/ui/apparence.css?v={{ version|urlencode }}">
 <link rel="stylesheet" href="/ui/bibliotheque.css?v={{ version|urlencode }}">
+<link rel="stylesheet" href="/ui/pochettes.css?v={{ version|urlencode }}">
 <script src="/ui/apparence.js?v={{ version|urlencode }}" defer></script>
 <style>
     body { padding:16px; }
@@ -189,6 +190,26 @@
         <div id="biblioMsg"></div>
         <div id="biblioListe" class="bib-grille"></div>
     </details>
+
+    <details class="panel" id="pochPanel">
+        <summary style="cursor:pointer;font-weight:600">🎨 Pochettes des morceaux arrivés</summary>
+        <div class="muted" style="margin:8px 0">Les albums du dossier d'arrivée (<span id="pochRacine">Musique-arrivee</span>), là où le téléchargeur de morceaux dépose ses fichiers. Le contrôle compare chaque pochette à celle de Deezer et signale les douteuses. Touche un album pour choisir une autre pochette (Deezer, fanart.tv, MusicBrainz, iTunes, ou la tienne) : elle remplace cover.jpg et l'image du morceau, sans toucher au son. L'ancienne est sauvegardée.</div>
+        <div class="recherche"><input type="text" id="pochQ" placeholder="Chercher un artiste ou un album…" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn ghost" id="pochActualiser" type="button" title="Relire le dossier">🔄</button></div>
+        <div class="poch-outils">
+            <button class="btn small" id="pochControler" type="button">🔎 Contrôler les pochettes</button>
+            <label class="poch-filtre"><input type="checkbox" id="pochDouteuses"> Seulement les douteuses</label>
+        </div>
+        <div class="muted" id="pochCompte"></div>
+        <div id="pochMsg"></div>
+        <div id="pochListe" class="bib-grille"></div>
+    </details>
+
+    <div id="poch" role="dialog" aria-modal="true" aria-label="Choisir la pochette d'un album">
+        <div id="pochCorps"></div>
+        <div class="fi-msg" id="pochNote" hidden></div>
+        <input type="file" id="pochFichier" accept="image/*" hidden>
+        <div class="fi-barre-biblio"><div class="resume" id="pochResume"></div><button class="btn ghost" id="pochFermer" type="button">Fermer</button><button class="btn" id="pochAppliquer" type="button" disabled>💾 Mettre cette pochette</button></div>
+    </div>
 
     <div id="groupe" hidden></div>
 
@@ -914,5 +935,6 @@ $('q').addEventListener('keydown', e => { if (e.key === 'Enter') chercher(); });
 suivreTravaux();
 </script>
 <script src="/ui/bibliotheque.js?v={{ version|urlencode }}" defer></script>
+<script src="/ui/pochettes.js?v={{ version|urlencode }}" defer></script>
 </body>
 </html>
