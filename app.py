@@ -1337,6 +1337,166 @@ def reglages():
     return render_template("reglages.html", version=APP_VERSION)
 
 
+# ---------- images des nouveaux artistes de « Musique-arrivee » (posées toutes seules, vérifiées ici) ----------
+from src import images_artistes  # noqa: E402
+
+ARRIVEE = Path(os.environ.get("ARRIVEE", "/mnt/mouflosyno/Emby-Media/Musique-arrivee"))
+MUSIQUE = Path(os.environ.get("MUSIQUE", "/mnt/mouflosyno/Emby-Media/Musique"))
+DONNEES_ARRIVEE = BASE_DIR / "data" / "arrivee"
+_verrou_verifies = threading.Lock()
+
+
+def _lire_json_arrivee(fic, defaut):
+    import json
+    try:
+        return json.loads(Path(fic).read_text())
+    except (OSError, ValueError):
+        return defaut
+
+
+def _verifies() -> dict:
+    return _lire_json_arrivee(DONNEES_ARRIVEE / "verifies.json", {})
+
+
+def _nb_morceaux(d: Path) -> int:
+    n = 0
+    for x in d.iterdir():
+        if x.is_dir() and not x.name.startswith("@"):
+            n += sum(1 for f in x.iterdir() if f.suffix.lower() in images_artistes.AUDIO)
+        elif x.suffix.lower() in images_artistes.AUDIO:
+            n += 1
+    return n
+
+
+@app.route("/artistes-arrivee")
+def page_artistes_arrivee():
+    return render_template("artistes_arrivee.html", version=APP_VERSION)
+
+
+@app.route("/api/arrivee/artistes")
+def api_arrivee_artistes():
+    if not ARRIVEE.is_dir():
+        return jsonify({"erreur": "Le dossier Musique-arrivee est introuvable (NAS pas monté ?)."}), 503
+    fiches, verifies, sortie = _lire_json_arrivee(DONNEES_ARRIVEE / "artistes.json", {}), _verifies(), []
+    for d in sorted((x for x in ARRIVEE.iterdir() if x.is_dir() and not x.name.startswith("@")), key=lambda x: x.name.lower()):
+        if (MUSIQUE / d.name).exists():
+            continue
+        f = fiches.get(d.name) or {}
+        pres = images_artistes.present(d)
+        sortie.append({"dossier": d.name, "nom": f.get("nom") or d.name, "mbid": f.get("mbid", ""), "images": pres,
+                       "dates": {e: int((d / n).stat().st_mtime) for e, n in pres.items() if n},
+                       "manque": [e for e, v in pres.items() if not v], "bio": f.get("bio_source", ""), "bio_langue": f.get("bio_langue", ""),
+                       "nfo": (d / "artist.nfo").exists(), "erreur": f.get("erreur", ""), "traite": bool(f.get("quand")),
+                       "verifie": bool(verifies.get(d.name)), "morceaux": _nb_morceaux(d)})
+    return jsonify({"artistes": sortie, "noms": images_artistes.NOMS})
+
+
+@app.route("/api/arrivee/image")
+def api_arrivee_image():
+    from flask import abort, send_file
+    try:
+        d = images_artistes.dossier_sur(ARRIVEE, request.args.get("a", ""))
+    except ValueError:
+        abort(404)
+    emp = request.args.get("e", "")
+    if emp not in images_artistes.EMPLACEMENTS:
+        abort(404)
+    nom = images_artistes.present(d)[emp]
+    if not nom:
+        abort(404)
+    chemin = d / nom
+    if request.args.get("l"):
+        chemin = images_artistes.miniature(chemin, DONNEES_ARRIVEE / "miniatures", min(800, max(80, int(request.args.get("l") or 320))))
+    return send_file(chemin, max_age=3600)
+
+
+def _candidats_arrivee(d: Path) -> dict:
+    """Candidats gardés au passage automatique, sinon demandés tout de suite (et gardés)."""
+    import json
+    fic = DONNEES_ARRIVEE / "artistes.json"
+    f = (_lire_json_arrivee(fic, {}).get(d.name)) or {}
+    if f.get("candidats"):
+        return f["candidats"]
+    mbid = f.get("mbid") or images_artistes.mbid_du_dossier(d)
+    if not mbid:
+        raise ValueError("Cet artiste n'a pas encore de morceau rangé (identifiant MusicBrainz inconnu) : réessaie après le prochain rangement.")
+    return images_artistes.candidats(mbid)["candidats"]
+
+
+@app.route("/api/arrivee/candidats")
+def api_arrivee_candidats():
+    try:
+        d = images_artistes.dossier_sur(ARRIVEE, request.args.get("a", ""))
+        return jsonify({"candidats": _candidats_arrivee(d)})
+    except ValueError as e:
+        return jsonify({"erreur": str(e)}), 400
+    except sources.SourceIndisponible as e:
+        return jsonify({"erreur": f"Source indisponible : {e}. Réessaie plus tard."}), 503
+
+
+@app.route("/api/arrivee/choisir", methods=["POST"])
+def api_arrivee_choisir():
+    try:
+        d = images_artistes.dossier_sur(ARRIVEE, request.form.get("a") or (request.get_json(silent=True) or {}).get("a", ""))
+    except ValueError as e:
+        return jsonify({"erreur": str(e)}), 400
+    corps = request.get_json(silent=True) or dict(request.form)
+    emp = corps.get("e", "")
+    if emp not in images_artistes.EMPLACEMENTS:
+        return jsonify({"erreur": "Emplacement inconnu."}), 400
+    type_ = images_artistes.EMPLACEMENTS[emp][1]
+    try:
+        if "fichier" in request.files:
+            octets, _ = images_perso.preparer(type_, request.files["fichier"].read())
+        else:
+            url = corps.get("url", "")
+            if url not in [c["url"] for c in _candidats_arrivee(d).get(type_, [])]:
+                return jsonify({"erreur": "Cette image ne fait pas partie des propositions."}), 400
+            octets, _ = images_artistes.telecharger(url, type_)
+        images_artistes.poser(d, emp, octets, DONNEES_ARRIVEE)
+    except images_perso.ImageError as e:
+        return jsonify({"erreur": str(e)}), 400
+    except (sources.SourceIndisponible, ValueError) as e:
+        return jsonify({"erreur": str(e)}), 503
+    except Exception as e:
+        return jsonify({"erreur": f"Image non récupérée : {e}"}), 503
+    return jsonify({"ok": True})
+
+
+@app.route("/api/arrivee/retirer", methods=["POST"])
+def api_arrivee_retirer():
+    corps = request.get_json(silent=True) or {}
+    try:
+        d = images_artistes.dossier_sur(ARRIVEE, corps.get("a", ""))
+    except ValueError as e:
+        return jsonify({"erreur": str(e)}), 400
+    if corps.get("e") not in images_artistes.EMPLACEMENTS:
+        return jsonify({"erreur": "Emplacement inconnu."}), 400
+    images_artistes.retirer(d, corps["e"], DONNEES_ARRIVEE)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/arrivee/verifie", methods=["POST"])
+def api_arrivee_verifie():
+    import json
+    corps = request.get_json(silent=True) or {}
+    try:
+        d = images_artistes.dossier_sur(ARRIVEE, corps.get("a", ""))
+    except ValueError as e:
+        return jsonify({"erreur": str(e)}), 400
+    with _verrou_verifies:
+        v = _verifies()
+        if corps.get("oui", True):
+            v[d.name] = int(time.time())
+        else:
+            v.pop(d.name, None)
+        DONNEES_ARRIVEE.mkdir(parents=True, exist_ok=True)
+        tmp = DONNEES_ARRIVEE / "verifies.json.partiel"
+        tmp.write_text(json.dumps(v, ensure_ascii=False, indent=1))
+        os.replace(tmp, DONNEES_ARRIVEE / "verifies.json")
+    return jsonify({"ok": True})
+
+
 import emby_settings
 emby_settings.init_app(app, BASE_DIR, lambda: EMBY.host, lambda key: setattr(EMBY, "api_key", key))
 import fs_browser

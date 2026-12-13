@@ -24,6 +24,11 @@ from pathlib import Path
 
 import requests
 from mutagen import File as MFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.config import load_secrets_env  # noqa: E402
+load_secrets_env()                       # clé fanart.tv
+from src import images_artistes  # noqa: E402
 from mutagen.id3 import ID3, TALB, TPE2, TRCK, TPOS, TDRC, TXXX, APIC
 from mutagen.mp4 import MP4, MP4FreeForm, MP4Cover
 
@@ -396,6 +401,13 @@ def main():
             fic_etat.write_text(json.dumps(etat, ensure_ascii=False, indent=1))
         if bilan:
             print(datetime.now().strftime("%d/%m %H:%M"), "bilan :", bilan, flush=True)
+        if not essai:                                  # images des nouveaux artistes (portrait, fonds, logo, bannière, biographie)
+            try:
+                b_img = images_artistes.passage(ARRIVEE, MUSIQUE, DONNEES, journal=lambda t: print(t, flush=True))
+                if b_img:
+                    print(datetime.now().strftime("%d/%m %H:%M"), "images :", b_img, flush=True)
+            except Exception as e:
+                print("images des artistes :", e, flush=True)
     finally:
         verrou.unlink(missing_ok=True)
 

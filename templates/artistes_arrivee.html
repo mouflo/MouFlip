@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>MouFlip · Images des artistes</title>
+<link rel="icon" type="image/svg+xml" href="/icons/mouflip.svg"><meta name="theme-color" content="#121315">
+<link rel="stylesheet" href="/ui/mou-ui.css?v={{ version|urlencode }}">
+<script src="/ui/mou-ui.js?v={{ version|urlencode }}" defer></script>
+<link rel="stylesheet" href="/ui/apparence.css?v={{ version|urlencode }}">
+<script src="/ui/apparence.js?v={{ version|urlencode }}" defer></script>
+<style>
+    body { padding:16px; }
+    .container { max-width:1100px; margin:0 auto; }
+    button, input, select { font:inherit; }
+    .btn { padding:9px 14px; border:0; border-radius:4px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    .btn.ghost { background:var(--field); color:var(--text); font-weight:500; }
+    .btn.small { padding:6px 10px; font-size:.85rem; }
+    .panel { background:var(--card); border-radius:8px; padding:14px; margin-bottom:12px; }
+    .muted { color:var(--muted); font-size:.88rem; }
+    .filtres { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+    .filtres .btn.actif { background:var(--accent); color:#fff; }
+    #q { width:100%; box-sizing:border-box; background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:10px; font-size:16px; }
+    .art { background:var(--card); border-radius:8px; padding:12px; margin-bottom:10px; border-left:4px solid transparent; }
+    .art.ok { border-left-color:var(--accent); }
+    .art.manque { border-left-color:#e0a030; }
+    .art.err { border-left-color:#d05050; }
+    .tete { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .tete b { font-size:1.05rem; flex:1; min-width:0; overflow-wrap:anywhere; }
+    .pastille { font-size:.78rem; padding:2px 8px; border-radius:10px; background:var(--field); }
+    .imgs { display:flex; gap:8px; overflow-x:auto; padding:8px 0 4px; }
+    .case { flex:0 0 auto; text-align:center; font-size:.75rem; color:var(--muted); cursor:pointer; }
+    .case .cadre { height:96px; display:flex; align-items:center; justify-content:center; background:#1b1c1f; border-radius:6px; overflow:hidden; border:1px dashed transparent; }
+    .case .cadre.vide { border-color:#555; width:96px; color:#777; font-size:1.4rem; }
+    .case img { height:96px; display:block; }
+    .case.logo .cadre { background:repeating-conic-gradient(#2a2b2f 0 25%, #222326 0 50%) 0 0/16px 16px; }
+    .actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+    .edition { margin-top:10px; border-top:1px solid var(--line); padding-top:10px; }
+    .grille { display:flex; gap:8px; overflow-x:auto; padding:6px 0; }
+    .grille img { height:110px; border-radius:6px; cursor:pointer; border:2px solid transparent; background:#1b1c1f; }
+    .grille img:hover { border-color:var(--accent); }
+    .grille.logo img { background:repeating-conic-gradient(#2a2b2f 0 25%, #222326 0 50%) 0 0/16px 16px; }
+    .msg { margin-top:6px; font-size:.88rem; }
+    .msg.err { color:#e07070; }
+    @media (max-width:600px) { body { padding:10px; } .case .cadre, .case img { height:78px; } .case .cadre.vide { width:78px; } .btn { padding:11px 14px; } }
+</style>
+</head>
+<body>
+<div class="container">
+    <div id="mou-header" data-app="mouflip" data-prefix="MouFl" data-rest="ip" data-version="{{ version }}" data-settings="1" data-sub="🖼️ Images des nouveaux artistes de Musique-arrivee"></div>
+    <p><a href="/">← Retour</a></p>
+
+    <div class="panel">
+        <div class="muted">Les nouveaux artistes (ceux qui n'ont pas encore de dossier dans ta Musique) reçoivent leurs images tout seuls à chaque rangement : portrait, fonds, logo, bannière et biographie. Vérifie-les ici : touche une image pour la changer, puis « ✅ C'est bon ». Une image remplacée ou retirée est d'abord sauvegardée.</div>
+        <input type="text" id="q" placeholder="Chercher un artiste…" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:10px">
+        <div class="filtres" id="filtres">
+            <button class="btn ghost small actif" data-f="averifier">À vérifier</button>
+            <button class="btn ghost small" data-f="manque">Il manque une image</button>
+            <button class="btn ghost small" data-f="verifie">Vérifiés</button>
+            <button class="btn ghost small" data-f="tous">Tous</button>
+        </div>
+        <div class="muted" id="compte" style="margin-top:8px"></div>
+    </div>
+    <div id="liste"></div>
+</div>
+<script>
+const NOMS = {vignette:"Portrait", fanart:"Fond 1", fanart1:"Fond 2", fanart2:"Fond 3", logo:"Logo", banniere:"Bannière"};
+const TYPES = {vignette:"vignette", fanart:"fanart", fanart1:"fanart", fanart2:"fanart", logo:"logo", banniere:"banniere"};
+let ARTISTES = [], filtre = "averifier", ouvert = null;
+try { filtre = localStorage.getItem("arrivee-filtre") || filtre; } catch (e) {}
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const plat = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+function apercu(url) {           // petite version proposée par la source (plus légère au téléphone)
+    if (url.includes("assets.fanart.tv/fanart/")) return url.replace("/fanart/", "/preview/");
+    if (url.includes("theaudiodb.com/images/")) return url + "/preview";
+    return url;
+}
+
+async function charger() {
+    const r = await fetch("/api/arrivee/artistes");
+    const d = await r.json();
+    if (!r.ok) { document.getElementById("liste").innerHTML = `<div class="panel msg err">${esc(d.erreur)}</div>`; return; }
+    ARTISTES = d.artistes;
+    afficher();
+}
+
+function garde(a) {
+    if (filtre === "averifier") return !a.verifie;
+    if (filtre === "manque") return a.manque.length > 0;
+    if (filtre === "verifie") return a.verifie;
+    return true;
+}
+
+function caseImage(a, e) {
+    const v = a.images[e] ? `<img loading="lazy" src="/api/arrivee/image?a=${encodeURIComponent(a.dossier)}&e=${e}&l=320&t=${a.dates[e] || 0}" alt="">` : "+";
+    return `<div class="case ${e === "logo" ? "logo" : ""}" data-a="${esc(a.dossier)}" data-e="${e}"><div class="cadre ${a.images[e] ? "" : "vide"}">${v}</div>${NOMS[e]}</div>`;
+}
+
+function carte(a) {
+    const etat = a.erreur ? "err" : (a.manque.length ? "manque" : "ok");
+    const info = [];
+    info.push(`${a.morceaux} morceau${a.morceaux > 1 ? "x" : ""}`);
+    if (!a.traite && !a.erreur) info.push("⏳ pas encore cherché");
+    if (a.erreur) info.push("⚠️ source en panne, réessai demain");
+    info.push(a.bio ? `biographie : ${esc(a.bio)}${a.bio_langue === "en" ? " (en anglais)" : ""}` : (a.nfo ? "pas de biographie" : ""));
+    return `<div class="art ${etat}" id="art-${esc(a.dossier)}">
+        <div class="tete"><b>${esc(a.dossier)}</b>${a.verifie ? '<span class="pastille">✅ vérifié</span>' : ""}
+</div>
+        ${a.manque.length ? `<div class="muted" style="color:#e0a030">Manque : ${a.manque.map(e => NOMS[e]).join(", ")}</div>` : ""}
+        <div class="muted">${info.filter(Boolean).join(" · ")}</div>
+        <div class="imgs">${Object.keys(NOMS).map(e => caseImage(a, e)).join("")}</div>
+        <div class="actions">
+            ${a.verifie ? `<button class="btn ghost small" data-verif="0" data-a="${esc(a.dossier)}">↩️ À revoir</button>`
+                        : `<button class="btn small" data-verif="1" data-a="${esc(a.dossier)}">✅ C'est bon</button>`}
+            ${a.mbid ? `<a class="btn ghost small" href="https://musicbrainz.org/artist/${esc(a.mbid)}" target="_blank" rel="noopener">MusicBrainz</a>` : ""}
+        </div>
+        <div class="edition" hidden></div>
+    </div>`;
+}
+
+function afficher() {
+    const q = plat(document.getElementById("q").value.trim());
+    const vus = ARTISTES.filter(a => garde(a) && (!q || plat(a.dossier).includes(q)));
+    const nonv = ARTISTES.filter(a => !a.verifie).length, manq = ARTISTES.filter(a => a.manque.length).length;
+    document.getElementById("compte").textContent = `${ARTISTES.length} nouveaux artistes · ${nonv} à vérifier · ${manq} avec une image manquante · ${vus.length} affichés`;
+    document.querySelectorAll("#filtres .btn").forEach(b => b.classList.toggle("actif", b.dataset.f === filtre));
+    document.getElementById("liste").innerHTML = vus.map(carte).join("") || `<div class="panel muted">Aucun artiste ici.</div>`;
+    if (ouvert && document.getElementById("art-" + ouvert.a)) ouvrir(ouvert.a, ouvert.e);
+}
+
+async function ouvrir(nom, e) {
+    ouvert = {a: nom, e};
+    const bloc = document.getElementById("art-" + nom).querySelector(".edition");
+    bloc.hidden = false;
+    bloc.innerHTML = `<div class="muted">Recherche des images proposées…</div>`;
+    const r = await fetch("/api/arrivee/candidats?a=" + encodeURIComponent(nom));
+    const d = await r.json();
+    const type = TYPES[e];
+    const a = ARTISTES.find(x => x.dossier === nom);
+    const liste = r.ok ? (d.candidats[type] || []) : [];
+    bloc.innerHTML = `<b>${NOMS[e]}</b> <span class="muted">— touche une image pour la mettre à la place</span>
+        ${r.ok ? "" : `<div class="msg err">${esc(d.erreur)}</div>`}
+        <div class="grille ${e === "logo" ? "logo" : ""}">${liste.map(c => `<img loading="lazy" src="${esc(apercu(c.url))}" data-url="${esc(c.url)}" title="${esc(c.source)}" alt="">`).join("") || (r.ok ? '<span class="muted">Aucune autre image proposée par fanart.tv ni TheAudioDB.</span>' : "")}</div>
+        <div class="actions">
+            <label class="btn ghost small">📁 Envoyer une image<input type="file" accept="image/*" hidden></label>
+            ${a && a.images[e] ? `<button class="btn ghost small" data-retirer="1">🗑 Retirer</button>` : ""}
+            <button class="btn ghost small" data-fermer="1">Fermer</button>
+        </div><div class="msg"></div>`;
+    const msg = bloc.querySelector(".msg");
+    const fini = async (rep) => {
+        const j = await rep.json().catch(() => ({}));
+        if (!rep.ok) { msg.className = "msg err"; msg.textContent = j.erreur || "Échec."; return; }
+        ouvert = null; await charger();
+    };
+    bloc.querySelectorAll(".grille img").forEach(img => img.onclick = async () => {
+        msg.className = "msg"; msg.textContent = "Récupération de l'image…";
+        fini(await fetch("/api/arrivee/choisir", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({a:nom, e, url:img.dataset.url})}));
+    });
+    bloc.querySelector("input[type=file]").onchange = async ev => {
+        const f = ev.target.files[0]; if (!f) return;
+        const fd = new FormData(); fd.append("a", nom); fd.append("e", e); fd.append("fichier", f);
+        msg.className = "msg"; msg.textContent = "Envoi…";
+        fini(await fetch("/api/arrivee/choisir", {method:"POST", body:fd}));
+    };
+    const ret = bloc.querySelector("[data-retirer]");
+    if (ret) ret.onclick = async () => {
+        if (!confirm(`Retirer « ${NOMS[e]} » de ${nom} ? (une copie est gardée)`)) return;
+        fini(await fetch("/api/arrivee/retirer", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({a:nom, e})}));
+    };
+    bloc.querySelector("[data-fermer]").onclick = () => { ouvert = null; bloc.hidden = true; bloc.innerHTML = ""; };
+}
+
+document.getElementById("liste").addEventListener("click", async ev => {
+    const c = ev.target.closest(".case");
+    if (c) { ouvrir(c.dataset.a, c.dataset.e); return; }
+    const v = ev.target.closest("[data-verif]");
+    if (v) {
+        await fetch("/api/arrivee/verifie", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({a:v.dataset.a, oui:v.dataset.verif === "1"})});
+        const a = ARTISTES.find(x => x.dossier === v.dataset.a); if (a) a.verifie = v.dataset.verif === "1";
+        afficher();
+    }
+});
+document.getElementById("filtres").addEventListener("click", ev => {
+    const b = ev.target.closest("[data-f]"); if (!b) return;
+    filtre = b.dataset.f; ouvert = null;
+    try { localStorage.setItem("arrivee-filtre", filtre); } catch (e) {}
+    afficher();
+});
+document.getElementById("q").addEventListener("input", afficher);
+charger();
+</script>
+</body>
+</html>

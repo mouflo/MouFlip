@@ -31,12 +31,12 @@ def nfo_clip(titre, annee, groupe, album, sonde: dict, mbid_enregistrement: str 
     return "\n".join(out)
 
 
-def nfo_artiste(nom, mbid, genre, pays_code, debut, biographie, vignette_url, chemin) -> str:
+def nfo_artiste(nom, mbid, genre, pays_code, debut, biographie, vignette_url, chemin, genre_defaut="K-Pop") -> str:
     """artist.nfo comme celui de BLACKPINK : name, musicBrainzArtistID, genre, formed « South Korea (2016) », biography, thumb, path."""
     pays = _PAYS.get((pays_code or "").upper(), pays_code or "")
     fonde = f"{pays} ({debut})" if pays and debut else (pays or str(debut or ""))
     return "\n".join(['<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>', "<artist>", f"    <name>{escape(nom)}</name>",
-                      f"    <musicBrainzArtistID>{escape(mbid)}</musicBrainzArtistID>", f"    <genre>{escape(genre or 'K-Pop')}</genre>", "    <born></born>",
+                      f"    <musicBrainzArtistID>{escape(mbid)}</musicBrainzArtistID>", f"    <genre>{escape(genre or genre_defaut)}</genre>", "    <born></born>",
                       f"    <formed>{escape(fonde)}</formed>", f"    <biography>{escape(biographie or '')}</biography>", "    <died></died>", "    <disbanded></disbanded>",
                       f'    <thumb preview="{escape(vignette_url)}/preview">{escape(vignette_url)}</thumb>' if vignette_url else "    <thumb />",
                       f"    <path>{escape(chemin)}</path>", "    <fanart />", "</artist>", ""])
