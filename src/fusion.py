@@ -506,7 +506,7 @@ _NON_LATIN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u1100-\u11ff\
 
 def nom_latin(nom: str) -> str:
     """« Sunmi (선미) » → « Sunmi » ; un nom sans parenthèse d'écriture d'origine est rendu tel quel."""
-    m = re.match(r"^(.*?\S)\s+\((.*)\)$", nom or "")
+    m = re.match(r"^(.*\S)\s+\(([^()]*)\)$", nom or "")
     if m and _NON_LATIN.search(m.group(2)) and not _NON_LATIN.search(m.group(1)):
         return m.group(1)
     return nom
@@ -589,4 +589,19 @@ def nettoyer_restes(racines=None) -> list[str]:
                 shutil.move(str(x), str(sauve / x.name))
             shutil.rmtree(d, ignore_errors=True)
             retires.append(str(d))
+        for artiste in sorted(x for x in racine.iterdir() if x.is_dir() and not x.name.startswith("@")):   # pareil pour un album
+            for d in sorted(x for x in artiste.iterdir() if x.is_dir() and not x.name.startswith("@")):
+                cible = propre(nom_latin(d.name))
+                if cible == d.name or not (artiste / cible).is_dir():
+                    continue
+                contenu = [x for x in d.iterdir() if x.name != "@eaDir"]
+                if not all(x.is_file() and (_RESTES.match(x.name) or re.match(r"^(album\.nfo|cover\.(jpg|png)|disc\.png|cdart\.png)$", x.name, re.I))
+                           for x in contenu):
+                    continue
+                sauve = _DOSSIER["d"].parent / "sauvegardes" / "fusions" / time.strftime("%Y-%m-%d") / ("restes-" + artiste.name + "-" + d.name)
+                sauve.mkdir(parents=True, exist_ok=True)
+                for x in contenu:
+                    shutil.move(str(x), str(sauve / x.name))
+                shutil.rmtree(d, ignore_errors=True)
+                retires.append(str(d))
     return retires

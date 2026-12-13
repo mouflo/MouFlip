@@ -212,14 +212,14 @@ def est_latin(s: str) -> bool:
 
 
 def nom_album(c: dict) -> str:
-    """Titre de l'album ; s'il n'est pas en lettres latines : « Titre latin (titre d'origine) »."""
-    t = c["album"]
+    """Titre de l'album en lettres latines seules (demandé le 13/12) : le titre latin d'une autre sortie s'il existe."""
+    t = fusion.nom_latin(c["album"])
     if est_latin(t):
         return t
     d = _mb(f"https://musicbrainz.org/ws/2/release-group/{c['rg']}", {"inc": "releases", "fmt": "json"}) or {}
     for r in d.get("releases", []):
         if est_latin(r.get("title", "")) and r.get("title"):
-            return f"{r['title']} ({t})"
+            return fusion.nom_latin(r["title"])
     return t
 
 
@@ -306,6 +306,11 @@ def pochette_rg(rg: str) -> bytes | None:
 
 # ---------- passage ----------
 
+def latin_cles_titre(chemin: Path) -> list:
+    f = MFile(chemin)
+    return ["\xa9nam"] if isinstance(f, MP4) else (["TIT2"] if isinstance(f.tags, ID3) else ["title"])
+
+
 def traiter(chemin: Path, carte: dict, essai: bool) -> dict:
     tags = lire(chemin)
     if tags.get("mb_album"):
@@ -319,7 +324,8 @@ def traiter(chemin: Path, carte: dict, essai: bool) -> dict:
     art = dossier_artiste(carte, c["artiste_id"], tags.get("artiste"), rel.parts[0])
     c["album"] = nom_album(c)
     album = propre(c["album"])
-    titre = propre(tags.get("titre") or chemin.stem.split(" - ")[-1])
+    titre_latin = fusion.nom_latin(tags.get("titre") or chemin.stem.split(" - ")[-1])     # « Gashina (가시나) » → « Gashina »
+    titre = propre(titre_latin)
     nom = f"{art} - {album} - {int(c['piste']):02d} - {titre}{chemin.suffix.lower()}"
     dest = ARRIVEE / art / album / nom
     res = {"etat": "range", "de": str(rel), "vers": str(dest.relative_to(ARRIVEE)),
@@ -337,6 +343,8 @@ def traiter(chemin: Path, carte: dict, essai: bool) -> dict:
             folder.write_bytes(pochette)
     elif folder.exists():
         pochette = folder.read_bytes()
+    if tags.get("titre") and titre_latin != tags["titre"]:
+        fusion.ecrire_noms(chemin, {k: [titre_latin] for k in latin_cles_titre(chemin)})
     ecrire(chemin, c, carte.get("aa:" + art) or art, pochette)   # même artiste de l'album que ses fichiers : pas de doublon dans Emby
     fusion.appliquer_alias(chemin)                                  # noms fusionnés dans MouFlip : le nom choisi
     if dest != chemin:
