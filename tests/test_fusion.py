@@ -55,8 +55,10 @@ class FusionFichiersTest(unittest.TestCase):
             r = fusion.fusionner(emby, ["a", "b", "c"], ["i-dle", "(G)I-DLE (여자)아이들", "(G)I-DLE"], "(G)I-DLE")
         self.assertEqual(r["fichiers"], 3)
         self.assertEqual(r["ignores"], 1)                                   # hors des dossiers de musique : jamais touché
-        self.assertEqual(fusion.lire_noms(self.m4a), {"\xa9ART": ["(G)I-DLE"], "aART": ["(G)I-DLE"]})
-        self.assertEqual(fusion.lire_noms(self.mp3)["TPE2"], ["(G)I-DLE"])
+        neuf = self.mus.parent / "(G)I-DLE"                                 # le dossier a pris le nom gardé
+        self.assertFalse(self.mus.exists())
+        self.assertEqual(fusion.lire_noms(neuf / "a.m4a"), {"\xa9ART": ["(G)I-DLE"], "aART": ["(G)I-DLE"]})
+        self.assertEqual(fusion.lire_noms(neuf / "b.mp3")["TPE2"], ["(G)I-DLE"])
         self.assertIn("<artist>(G)I-DLE</artist>", self.clip.with_suffix(".nfo").read_text(encoding="utf-8"))
         self.assertEqual(fusion.alias()["i-dle"], "(G)I-DLE")
         fusion.annuler(emby, r["fusion"])
@@ -68,9 +70,36 @@ class FusionFichiersTest(unittest.TestCase):
         emby = mock.Mock()
         with mock.patch.object(fusion, "elements", return_value=[]):
             fusion.fusionner(emby, ["a", "b"], ["i-dle", "(G)I-DLE"], "(G)I-DLE")
-        self.assertTrue(fusion.appliquer_alias(self.m4a))
-        self.assertEqual(fusion.lire_noms(self.m4a)["\xa9ART"], ["(G)I-DLE"])
+        m4a = self.mus.parent / "(G)I-DLE" / "a.m4a"
+        self.assertTrue(fusion.appliquer_alias(m4a))
+        self.assertEqual(fusion.lire_noms(m4a)["\xa9ART"], ["(G)I-DLE"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DossiersTest(unittest.TestCase):
+    def test_renommer_reunir_et_annuler(self):
+        with tempfile.TemporaryDirectory() as t:
+            r = Path(t); mus = r / "Musique"
+            (mus / "Sunmi (선미)" / "WARNING").mkdir(parents=True)
+            (mus / "Sunmi" / "Noir").mkdir(parents=True)
+            (mus / "Sunmi (선미)" / "WARNING" / "Sunmi (선미) - WARNING - 01 - Siren.mp3").write_bytes(b"a")
+            (mus / "Sunmi (선미)" / "artist.nfo").write_text("ancienne")
+            (mus / "Sunmi" / "artist.nfo").write_text("gardee")
+            (mus / "IU" / "x").mkdir(parents=True)
+            fusion.configurer(r / "data" / "fusions")
+            (r / "data" / "fusions").mkdir(parents=True)
+            emby = mock.Mock()
+            with mock.patch.object(fusion, "RACINES", (mus,)):
+                res = fusion.renommer_et_noter(emby, "Sunmi", "f1")
+                fusion._historique(r / "data" / "fusions", {"fusion": "f1", "nouveau": "Sunmi", "anciens": [], "fichiers": 0, "quand": 0})
+            self.assertFalse((mus / "Sunmi (선미)").exists())
+            self.assertTrue((mus / "Sunmi" / "WARNING" / "Sunmi - WARNING - 01 - Siren.mp3").exists())
+            self.assertEqual((mus / "Sunmi" / "artist.nfo").read_text(), "gardee")
+            self.assertTrue((mus / "IU" / "x").exists())
+            self.assertEqual(res["conflits"], [])
+            fusion.annuler(emby, "f1")
+            self.assertTrue((mus / "Sunmi (선미)" / "WARNING" / "Sunmi (선미) - WARNING - 01 - Siren.mp3").exists())
+            self.assertFalse((mus / "Sunmi" / "WARNING").exists())

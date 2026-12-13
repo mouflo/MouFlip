@@ -38,7 +38,7 @@
     <div id="mou-header" data-app="mouflip" data-prefix="MouFl" data-rest="ip" data-version="{{ version }}" data-settings="1" data-sub="🔗 Fusionner des artistes en double"></div>
     <p><a href="/">← Retour</a></p>
 
-    <div class="panel muted">Emby crée un artiste pour chaque <b>nom écrit dans les fichiers</b>. Fusionner réécrit ces noms dans les morceaux (Musique, Musique-arrivee) et dans les fiches des clips pour qu'ils portent tous le nom que tu choisis, puis Emby relit ces fichiers. Rien n'est déplacé ni renommé, et chaque fusion peut être annulée. Les prochains morceaux qui arrivent recevront directement le nom choisi.</div>
+    <div class="panel muted">Emby crée un artiste pour chaque <b>nom écrit dans les fichiers</b>. Fusionner réécrit ces noms dans les morceaux (Musique, Musique-arrivee) et dans les fiches des clips pour qu'ils portent tous le nom que tu choisis, puis Emby relit ces fichiers. Leurs dossiers sur le NAS (Musique, Musique-arrivee, Video clip) prennent aussi ce nom, ainsi que le début des noms de fichiers ; deux dossiers du même artiste sont réunis, sans jamais remplacer un fichier. Chaque fusion peut être annulée. Les prochains morceaux qui arrivent recevront directement le nom choisi.</div>
 
     <div class="panel" id="fusion">
         <h3>Ta fusion</h3>
@@ -117,7 +117,7 @@ async function charger() {
         SEL = d.groupes[b.dataset.groupe].artistes.slice(); garder = "";
         apercu(); document.getElementById("fusion").scrollIntoView({behavior:"smooth"});
     });
-    document.getElementById("historique").innerHTML = d.historique.map(h => `<div class="hist"><span>${esc(h.anciens.filter(n => n !== h.nouveau).join(", "))} → <b>${esc(h.nouveau)}</b> · ${h.fichiers} fichier${h.fichiers > 1 ? "s" : ""} · ${new Date(h.quand * 1000).toLocaleString("fr-FR")}${h.annulee ? " · annulée" : ""}</span>
+    document.getElementById("historique").innerHTML = d.historique.map(h => `<div class="hist"><span>${esc(h.anciens.filter(n => n !== h.nouveau).join(", "))} → <b>${esc(h.nouveau)}</b> · ${h.fichiers} fichier${h.fichiers > 1 ? "s" : ""}${h.dossiers ? ` · ${h.dossiers} dossier${h.dossiers > 1 ? "s" : ""} renommé${h.dossiers > 1 ? "s" : ""}` : ""} · ${new Date(h.quand * 1000).toLocaleString("fr-FR")}${h.annulee ? " · annulée" : ""}</span>
         ${h.annulee ? "" : `<button class="btn ghost small" data-annuler="${esc(h.fusion)}">↩️ Annuler</button>`}</div>`).join("") || "Aucune pour l'instant.";
     document.querySelectorAll("[data-annuler]").forEach(b => b.onclick = async () => {
         if (!confirm("Remettre les noms d'avant dans les fichiers de cette fusion ?")) return;
@@ -147,13 +147,15 @@ document.getElementById("choix").addEventListener("change", ev => { if (ev.targe
 document.getElementById("vider").onclick = () => { SEL = []; garder = ""; NB = {}; document.getElementById("apercu").textContent = ""; dessiner(); };
 document.getElementById("go").onclick = async () => {
     const autres = SEL.filter(a => a.nom !== garder).map(a => `« ${a.nom} »`).join(", ");
-    if (!confirm(`Réécrire ${autres} en « ${garder} » dans les fichiers ?\n(annulable ensuite)`)) return;
+    if (!confirm(`Réécrire ${autres} en « ${garder} » dans les fichiers, et renommer leurs dossiers sur le NAS en « ${garder} » ?\n(annulable ensuite)`)) return;
     const go = document.getElementById("go"); go.disabled = true; go.textContent = "Fusion en cours…";
     const r = await post("/api/fusion/fusionner", {ids:SEL.map(a => a.id), noms:SEL.map(a => a.nom), garder});
     const m = document.getElementById("msg");
     if (r.ok) {
         m.className = "msg ok";
         m.textContent = `✅ ${r.d.fichiers} fichier(s) réécrit(s) sous « ${garder} ». Emby relit ces fichiers : les autres noms disparaissent d'ici quelques minutes.`
+            + (r.d.dossiers && r.d.dossiers.length ? ` Dossier(s) renommé(s) sur le NAS : ${r.d.dossiers.join(", ")}.` : "")
+            + (r.d.conflits && r.d.conflits.length ? ` ⚠️ ${r.d.conflits.length} fichier(s) laissé(s) dans l'ancien dossier (un fichier du même nom existe déjà).` : "")
             + (r.d.erreurs.length ? ` ${r.d.erreurs.length} fichier(s) en échec : ${r.d.erreurs.slice(0, 3).join(" ; ")}` : "");
         SEL = []; garder = ""; NB = {}; dessiner(); document.getElementById("apercu").textContent = ""; charger();
     } else { m.className = "msg err"; m.textContent = r.d.erreur || "Échec."; dessiner(); }

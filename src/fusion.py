@@ -209,7 +209,7 @@ def fusionner(emby, ids: list[str], anciens_noms: list[str], nouveau: str, journ
                     r = nfo_artiste_clip(chemin, anciens, nouveau)
                     if r:
                         nfo = chemin.with_suffix(".nfo")
-                        journal.write(json.dumps({"fusion": fusion_id, "fichier": str(nfo), "nfo_avant": r[0]}, ensure_ascii=False) + "\n")
+                        journal.write(json.dumps({"fusion": fusion_id, "fichier": str(nfo), "emby": e["id"], "nfo_avant": r[0]}, ensure_ascii=False) + "\n")
                         journal.flush()
                         nfo.write_text(r[1], encoding="utf-8")
                         faits += 1
@@ -219,7 +219,7 @@ def fusionner(emby, ids: list[str], anciens_noms: list[str], nouveau: str, journ
                 nv = nouvelles_valeurs(noms, anciens, nouveau)
                 if not nv:
                     continue
-                journal.write(json.dumps({"fusion": fusion_id, "fichier": str(chemin), "avant": {k: noms[k] for k in nv}},
+                journal.write(json.dumps({"fusion": fusion_id, "fichier": str(chemin), "emby": e["id"], "avant": {k: noms[k] for k in nv}},
                                          ensure_ascii=False) + "\n")
                 journal.flush()                              # noté AVANT d'écrire : toujours annulable
                 ecrire_noms(chemin, nv)
@@ -236,12 +236,18 @@ def fusionner(emby, ids: list[str], anciens_noms: list[str], nouveau: str, journ
             alias[k] = nouveau
     (d / "alias.json").write_text(json.dumps(alias, ensure_ascii=False, indent=1))
     _historique(d, {"fusion": fusion_id, "nouveau": nouveau, "anciens": sorted(anciens_noms), "fichiers": faits, "quand": int(time.time())})
-    for i in relire:
-        try:
-            emby._request("POST", f"/Items/{i}/Refresh", params={"MetadataRefreshMode": "Default", "ImageRefreshMode": "None"})
-        except Exception:
-            pass
-    return {"fusion": fusion_id, "fichiers": faits, "ignores": ignores, "erreurs": erreurs, "relus": len(relire)}
+    relire_emby(emby, relire)
+    try:
+        dossiers = renommer_et_noter(emby, nouveau, fusion_id)
+    except Exception as ex:
+        dossiers = {"dossiers": [], "fichiers": [], "conflits": [], "erreur": str(ex)}
+    h = _lire(d / "historique.json", [])
+    if h and h[0]["fusion"] == fusion_id:
+        h[0]["dossiers"] = len(dossiers["dossiers"])
+        (d / "historique.json").write_text(json.dumps(h, ensure_ascii=False, indent=1))
+    return {"fusion": fusion_id, "fichiers": faits, "ignores": ignores, "erreurs": erreurs, "relus": len(relire),
+            "dossiers": [x["vers"].rsplit("/", 2)[-2] + "/" + x["vers"].rsplit("/", 1)[-1] for x in dossiers["dossiers"]],
+            "conflits": dossiers["conflits"]}
 
 
 def annuler(emby, fusion_id: str) -> dict:
@@ -253,15 +259,36 @@ def annuler(emby, fusion_id: str) -> dict:
     if not a_faire:
         raise ValueError("Fusion introuvable dans le journal.")
     faits, erreurs = 0, []
+    import shutil
+    deplaces = [l["deplace"] for l in lignes if "deplace" in l and l.get("fusion") != fusion_id]
+
+    def actuel(p: str) -> Path:                              # un fichier déplacé par une fusion de dossiers plus tard
+        for dep in deplaces:
+            if dep["de"] == p and not Path(p).exists():
+                p = dep["vers"]
+        return Path(p)
+
     for l in reversed(a_faire):
         try:
-            if "nfo_avant" in l:
-                Path(l["fichier"]).write_text(l["nfo_avant"], encoding="utf-8")
+            if "deplace" in l:
+                de, vers = Path(l["deplace"]["de"]), Path(l["deplace"]["vers"])
+                if vers.exists() and not de.exists():
+                    de.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(vers), str(de))
+                    for parent in list(vers.parents)[:3]:
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
+            elif "nfo_avant" in l:
+                actuel(l["fichier"]).write_text(l["nfo_avant"], encoding="utf-8")
             else:
-                ecrire_noms(Path(l["fichier"]), l["avant"])
+                ecrire_noms(actuel(l["fichier"]), l["avant"])
             faits += 1
         except Exception as ex:
-            erreurs.append(f"{Path(l['fichier']).name} : {ex}"[:200])
+            erreurs.append(f"{Path(l.get('fichier') or l['deplace']['de']).name} : {ex}"[:200])
+    if any("deplace" in l for l in a_faire):
+        (Path(__file__).resolve().parent.parent / "data" / "arrivee" / "artistes_musique.json").unlink(missing_ok=True)
     hist = _lire(d / "historique.json", [])
     h = next((x for x in hist if x["fusion"] == fusion_id), None)
     if h:
@@ -272,10 +299,12 @@ def annuler(emby, fusion_id: str) -> dict:
         (d / "alias.json").write_text(json.dumps(alias, ensure_ascii=False, indent=1))
         h["annulee"] = int(time.time())
         (d / "historique.json").write_text(json.dumps(hist, ensure_ascii=False, indent=1))
-    try:
-        emby._request("POST", "/Library/Refresh")
-    except Exception:
-        pass
+    relire_emby(emby, [l["emby"] for l in a_faire if l.get("emby")])
+    if not all(l.get("emby") for l in a_faire if "deplace" not in l) or any("deplace" in l for l in a_faire):          # anciennes lignes sans identifiant Emby : analyse de la bibliothèque
+        try:
+            emby._request("POST", "/Library/Refresh")
+        except Exception:
+            pass
     return {"fichiers": faits, "erreurs": erreurs}
 
 
@@ -314,3 +343,120 @@ def appliquer_alias(chemin: Path) -> bool:
     if nv:
         ecrire_noms(chemin, nv)
     return bool(nv)
+
+
+def relire_emby(emby, ids) -> int:
+    """Fait relire ENTIÈREMENT ces éléments par Emby. La relecture ordinaire ne relit pas les étiquettes d'un fichier modifié
+    (vu le 13/12 : fichiers corrigés, Emby gardait les anciens noms) ; les images ne sont pas touchées."""
+    n = 0
+    for i in dict.fromkeys(ids):
+        try:
+            emby._request("POST", f"/Items/{i}/Refresh", params={"MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "Default",
+                                                                 "ReplaceAllMetadata": "true", "ReplaceAllImages": "false"})
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+def relire_noms(emby, noms: list[str]) -> int:
+    """Relecture complète de tous les éléments d'artistes Emby portant ces noms (rattrapage des fusions déjà faites)."""
+    voulus = {_cle(n) for n in noms}
+    ids = []
+    for route in ("/Artists", "/Artists/AlbumArtists"):
+        for n in noms:
+            d = emby._request("GET", route, params={"Recursive": "true", "SearchTerm": n, "Limit": "50"}).json()
+            ids += [a["Id"] for a in d.get("Items", []) if _cle(a.get("Name", "")) in voulus]
+    if not ids:
+        return 0
+    return relire_emby(emby, [e["id"] for e in elements(emby, list(dict.fromkeys(ids)))])
+
+
+# ---------- dossiers sur le NAS ----------
+
+def propre(nom: str) -> str:
+    """Nom de dossier/fichier comme dans la Musique (caractères interdits → _), identique au rangement."""
+    nom = re.sub(r'[\\/:*?"<>|]', "_", nom).strip()
+    return nom.rstrip(". ") or "_"
+
+
+def _meme_artiste(dossier: str, nom: str) -> bool:
+    """Un dossier appartient à l'artiste si son nom est le même à la parenthèse près (« Sunmi (선미) » pour « Sunmi »)."""
+    return _cle(dossier) == _cle(propre(nom)) or probable([dossier, nom])
+
+
+def _deplacer(src: Path, dest: Path, actions: list, conflits: list, essai: bool, ancien_pref: str, nouveau_pref: str):
+    """Déplace src vers dest (dossier : fusion récursive) ; les fichiers « Ancien - … » deviennent « Nouveau - … ».
+    Jamais de remplacement : un fichier qui existe déjà de l'autre côté reste en place (conflit)."""
+    if src.is_dir():
+        if not dest.exists():
+            if not essai:
+                dest.mkdir(parents=True)
+        for x in sorted(src.iterdir()):
+            nom = x.name
+            if x.is_file() and nom.startswith(ancien_pref + " - "):
+                nom = nouveau_pref + nom[len(ancien_pref):]
+            if x.name == "@eaDir":
+                continue
+            _deplacer(x, dest / nom, actions, conflits, essai, ancien_pref, nouveau_pref)
+        if not essai:
+            for reste in ("@eaDir", "Thumbs.db"):
+                r = src / reste
+                if r.is_dir():
+                    import shutil
+                    shutil.rmtree(r, ignore_errors=True)
+                elif r.exists():
+                    r.unlink()
+            try:
+                src.rmdir()
+            except OSError:
+                pass                                         # il reste un conflit dedans
+        return
+    if dest.exists():
+        if src.suffix.lower() in (".nfo", ".jpg", ".jpeg", ".png", ".bif", ".txt") and not essai:
+            sauve = _DOSSIER["d"].parent / "sauvegardes" / "fusions" / time.strftime("%Y-%m-%d") / src.parent.name
+            sauve.mkdir(parents=True, exist_ok=True)
+            import shutil
+            shutil.move(str(src), str(sauve / src.name))     # fiche ou image en double : celle du dossier gardé reste, l'autre est sauvegardée
+            actions.append({"de": str(src), "vers": str(sauve / src.name), "doublon": True})
+        else:
+            conflits.append(str(src))
+        return
+    actions.append({"de": str(src), "vers": str(dest)})
+    if not essai:
+        import shutil
+        shutil.move(str(src), str(dest))
+
+
+def renommer_dossiers(nouveau: str, racines=None, essai: bool = False) -> dict:
+    """Dans chaque racine (Musique, Musique-arrivee, Video clip), les dossiers d'artiste du même nom à la parenthèse près
+    prennent le nom gardé ; deux dossiers sont réunis en un. Les fichiers déplacés sont notés (annulable)."""
+    cible_nom = propre(nouveau)
+    actions, conflits, dossiers = [], [], []
+    for racine in (racines or RACINES):
+        if not racine.is_dir():
+            continue
+        cible = racine / cible_nom
+        for d in sorted(x for x in racine.iterdir() if x.is_dir() and not x.name.startswith("@")):
+            if d.name == cible_nom or not _meme_artiste(d.name, nouveau):
+                continue
+            dossiers.append({"de": str(d), "vers": str(cible), "fusion_dossiers": cible.exists()})
+            _deplacer(d, cible, actions, conflits, essai, d.name, cible_nom)
+    return {"dossiers": dossiers, "fichiers": actions, "conflits": conflits}
+
+
+def renommer_et_noter(emby, nouveau: str, fusion_id: str, essai: bool = False) -> dict:
+    r = renommer_dossiers(nouveau, essai=essai)
+    if essai or not r["fichiers"]:
+        return r
+    d = _DOSSIER["d"]
+    with open(d / "journal.jsonl", "a", encoding="utf-8") as journal:
+        for a in r["fichiers"]:
+            journal.write(json.dumps({"fusion": fusion_id, "deplace": a}, ensure_ascii=False) + "\n")
+    carte = Path(__file__).resolve().parent.parent / "data" / "arrivee" / "artistes_musique.json"
+    carte.unlink(missing_ok=True)                            # le rangement relit les noms de dossiers de la Musique
+    try:
+        emby._request("POST", "/Library/Refresh")           # nouveaux chemins : Emby doit analyser la bibliothèque
+    except Exception:
+        pass
+    return r
