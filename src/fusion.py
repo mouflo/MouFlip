@@ -164,6 +164,8 @@ def chercher(emby, q: str) -> list[dict]:
 
 def elements(emby, ids: list[str]) -> list[dict]:
     """Morceaux et clips rattachés à ces artistes (artiste ou artiste de l'album), sans doublon."""
+    if not ids:
+        return []                                            # sans identifiant, Emby renverrait TOUTE la bibliothèque
     d = emby._request("GET", "/Items", params={"ArtistIds": ",".join(ids), "Recursive": "true", "IncludeItemTypes": "Audio,MusicVideo",
                                                "Fields": "Path,AlbumArtist,Artists", "Limit": "5000"}).json()
     d2 = emby._request("GET", "/Items", params={"AlbumArtistIds": ",".join(ids), "Recursive": "true", "IncludeItemTypes": "Audio",
@@ -189,7 +191,7 @@ def apercu(emby, ids: list[str], noms: list[str]) -> dict:
     return {"elements": len(els), "par_nom": compte, "lieux": lieux}
 
 
-def fusionner(emby, ids: list[str], anciens_noms: list[str], nouveau: str, journal_fn=None) -> dict:
+def fusionner(emby, ids: list[str], anciens_noms: list[str], nouveau: str, journal_fn=None, analyses: bool = True) -> dict:
     """Réécrit les noms dans les fichiers, note les valeurs d'avant, retient les alias, demande à Emby de relire."""
     anciens = {_cle(n) for n in anciens_noms if _cle(n) != _cle(nouveau)}
     if not anciens or not nouveau.strip():
@@ -241,7 +243,8 @@ def fusionner(emby, ids: list[str], anciens_noms: list[str], nouveau: str, journ
         dossiers = renommer_et_noter(emby, nouveau, fusion_id)
     except Exception as ex:
         dossiers = {"dossiers": [], "fichiers": [], "conflits": [], "erreur": str(ex)}
-    deux_analyses(emby)
+    if analyses:
+        deux_analyses(emby)
     h = _lire(d / "historique.json", [])
     if h and h[0]["fusion"] == fusion_id:
         h[0]["dossiers"] = len(dossiers["dossiers"])
@@ -450,8 +453,18 @@ def renommer_et_noter(emby, nouveau: str, fusion_id: str, essai: bool = False) -
     with open(d / "journal.jsonl", "a", encoding="utf-8") as journal:
         for a in r["fichiers"]:
             journal.write(json.dumps({"fusion": fusion_id, "deplace": a}, ensure_ascii=False) + "\n")
-    carte = Path(__file__).resolve().parent.parent / "data" / "arrivee" / "artistes_musique.json"
-    carte.unlink(missing_ok=True)                            # le rangement relit les noms de dossiers de la Musique
+    arrivee = Path(__file__).resolve().parent.parent / "data" / "arrivee"
+    (arrivee / "artistes_musique.json").unlink(missing_ok=True)   # le rangement relit les noms de dossiers de la Musique
+    for nom_fic in ("artistes.json", "verifies.json"):            # images vérifiées de l'arrivée : suivent le nouveau nom
+        fic = arrivee / nom_fic
+        etat = _lire(fic, None)
+        if not etat:
+            continue
+        for dd in r["dossiers"]:
+            if Path(dd["de"]).parent.name == "Musique-arrivee" and Path(dd["de"]).name in etat:
+                ancien = etat.pop(Path(dd["de"]).name)
+                etat.setdefault(Path(dd["vers"]).name, ancien)
+        fic.write_text(json.dumps(etat, ensure_ascii=False, indent=1))
     return r
 
 
@@ -478,5 +491,102 @@ def deux_analyses(emby):
                 if not en_cours():
                     break
                 time.sleep(10)
+        try:
+            nettoyer_restes()
+        except Exception:
+            pass
 
     threading.Thread(target=travail, daemon=True, name="emby-analyses").start()
+
+
+# ---------- noms latins seuls (« Sunmi (선미) » → « Sunmi ») ----------
+
+_NON_LATIN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u1100-\u11ff\u0400-\u04ff\u0e00-\u0e7f]")
+
+
+def nom_latin(nom: str) -> str:
+    """« Sunmi (선미) » → « Sunmi » ; un nom sans parenthèse d'écriture d'origine est rendu tel quel."""
+    m = re.match(r"^(.*?\S)\s+\((.*)\)$", nom or "")
+    if m and _NON_LATIN.search(m.group(2)) and not _NON_LATIN.search(m.group(1)):
+        return m.group(1)
+    return nom
+
+
+def latin_seul(emby, essai: bool = False, journal=print) -> dict:
+    """Tous les artistes « Latin (origine) » (noms dans Emby et dossiers sur le NAS) deviennent « Latin » : fusion par artiste
+    (étiquettes, dossiers, noms de fichiers ; annulable une par une), puis deux analyses Emby à la fin."""
+    tous = {}
+    for route in ("/Artists", "/Artists/AlbumArtists"):
+        for a in emby._request("GET", route, params={"Recursive": "true", "Limit": "20000"}).json().get("Items", []):
+            tous[a["Id"]] = a["Name"]
+    groupes = {}                                             # nom latin → {noms, ids}
+    for i, n in tous.items():
+        l = nom_latin(n)
+        if l != n:
+            groupes.setdefault(l, {"noms": set(), "ids": set()})
+            groupes[l]["noms"].add(n)
+            groupes[l]["ids"].add(i)
+    for r in RACINES:
+        if r.is_dir():
+            for d in r.iterdir():
+                if d.is_dir() and not d.name.startswith("@") and nom_latin(d.name) != d.name:
+                    groupes.setdefault(nom_latin(d.name), {"noms": set(), "ids": set()})["noms"].add(d.name)
+    for l, g in groupes.items():                            # l'artiste déjà écrit en latin seul est réuni avec lui
+        g["ids"] |= {i for i, n in tous.items() if _cle(n) == _cle(l)}
+    if essai:
+        return {l: sorted(g["noms"]) for l, g in sorted(groupes.items())}
+    bilan = {"artistes": 0, "fichiers": 0, "dossiers": 0, "conflits": []}
+    for l, g in sorted(groupes.items()):
+        try:
+            if g["ids"]:
+                r = fusionner(emby, sorted(g["ids"]), sorted(g["noms"]) + [l], l, analyses=False)
+                bilan["dossiers"] += len(r["dossiers"])
+                bilan["fichiers"] += r["fichiers"]
+                bilan["conflits"] += r["conflits"]
+            else:
+                fid = "latin-" + time.strftime("%Y%m%d-%H%M%S")
+                r = renommer_et_noter(emby, l, fid)
+                _historique(_DOSSIER["d"], {"fusion": fid, "nouveau": l, "anciens": sorted(g["noms"]), "fichiers": 0,
+                                            "dossiers": len(r["dossiers"]), "quand": int(time.time())})
+                bilan["dossiers"] += len(r["dossiers"])
+                bilan["conflits"] += r["conflits"]
+            bilan["artistes"] += 1
+            journal(f"{', '.join(sorted(g['noms']))} → {l}")
+        except Exception as ex:
+            bilan["conflits"].append(f"{l} : {ex}")
+    deux_analyses(emby)
+    return bilan
+
+
+_RESTES = re.compile(r"^(artist\.nfo|folder\.(jpg|png)|fanart\d*\.(jpg|png)|backdrop\d*\.(jpg|png)|clearlogo\.png|logo\d*\.png|"
+                     r"banner\.(jpg|png)|clearart\.png|landscape\.(jpg|png)|thumb\.(jpg|png)|Thumbs\.db)$", re.I)
+
+
+def nettoyer_restes(racines=None) -> list[str]:
+    """Emby réécrit la fiche et les images d'un artiste dans un dossier À SON NOM (réglage « enregistrer dans les dossiers
+    des médias ») : tant que l'ancien artiste existe, il recrée « Sunmi (선미) » avec artist.nfo et images. Un tel dossier qui ne
+    contient QUE ces fichiers (aucune musique, aucun sous-dossier hors extrafanart) et dont le nom fusionné existe est retiré ;
+    ses fichiers vont en sauvegarde."""
+    import shutil
+    table = alias()
+    retires = []
+    for racine in (racines or RACINES):
+        if not racine.is_dir():
+            continue
+        for d in sorted(x for x in racine.iterdir() if x.is_dir() and not x.name.startswith("@")):
+            cible = nom_latin(d.name)
+            if cible == d.name:
+                cible = table.get(_cle(d.name), d.name)
+            cible = propre(cible)
+            if cible == d.name or not (racine / cible).is_dir():
+                continue
+            contenu = [x for x in d.iterdir() if x.name != "@eaDir"]
+            if not all((x.is_file() and _RESTES.match(x.name)) or (x.is_dir() and x.name == "extrafanart") for x in contenu):
+                continue
+            sauve = _DOSSIER["d"].parent / "sauvegardes" / "fusions" / time.strftime("%Y-%m-%d") / ("restes-" + d.name)
+            sauve.mkdir(parents=True, exist_ok=True)
+            for x in contenu:
+                shutil.move(str(x), str(sauve / x.name))
+            shutil.rmtree(d, ignore_errors=True)
+            retires.append(str(d))
+    return retires

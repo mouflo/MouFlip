@@ -224,7 +224,7 @@ def nom_album(c: dict) -> str:
 
 
 def nom_artiste(aid: str, nom_tag: str) -> str:
-    """Nom d'un artiste qui n'est pas encore dans la Musique, dans le même style."""
+    """Nom d'un artiste qui n'est pas encore dans la Musique : le nom latin seul (« PSY », pas « PSY (싸이) »)."""
     if not aid:
         return nom_tag
     d = _mb(f"https://musicbrainz.org/ws/2/artist/{aid}", {"inc": "aliases", "fmt": "json"}) or {}
@@ -240,7 +240,7 @@ def nom_artiste(aid: str, nom_tag: str) -> str:
         tri = d.get("sort-name", "")
         if est_latin(tri) and tri:
             latin = " ".join(reversed([x.strip() for x in tri.split(",", 1)])) if "," in tri else tri
-    return f"{latin} ({nom})" if latin else nom
+    return latin or nom          # nom latin seul (demandé le 13/12 : les écritures d'origine ne s'affichent pas partout)
 
 
 # ---------- dossiers d'artistes de la Musique ----------

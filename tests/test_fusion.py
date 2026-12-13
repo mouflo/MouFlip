@@ -103,3 +103,23 @@ class DossiersTest(unittest.TestCase):
             fusion.annuler(emby, "f1")
             self.assertTrue((mus / "Sunmi (선미)" / "WARNING" / "Sunmi (선미) - WARNING - 01 - Siren.mp3").exists())
             self.assertFalse((mus / "Sunmi" / "WARNING").exists())
+
+
+class RestesTest(unittest.TestCase):
+    def test_dossier_recree_par_emby_retire(self):
+        with tempfile.TemporaryDirectory() as t:
+            r = Path(t); mus = r / "Musique"
+            (mus / "Sunmi").mkdir(parents=True)
+            (mus / "Sunmi (선미)").mkdir()
+            (mus / "Sunmi (선미)" / "artist.nfo").write_text("x")
+            (mus / "Sunmi (선미)" / "folder.jpg").write_bytes(b"x")
+            (mus / "TWICE (트와이스)" / "Album").mkdir(parents=True)          # vraie musique : jamais touché
+            (mus / "TWICE").mkdir()
+            (mus / "Seul (솔로)").mkdir()                                    # pas de dossier latin : jamais touché
+            (mus / "Seul (솔로)" / "artist.nfo").write_text("x")
+            fusion.configurer(r / "data" / "fusions")
+            retires = fusion.nettoyer_restes((mus,))
+            self.assertEqual([Path(x).name for x in retires], ["Sunmi (선미)"])
+            self.assertTrue((mus / "TWICE (트와이스)" / "Album").exists())
+            self.assertTrue((mus / "Seul (솔로)").exists())
+            self.assertTrue(list((r / "data" / "sauvegardes").rglob("artist.nfo")))
