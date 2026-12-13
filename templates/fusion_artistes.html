@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>MouFlip · Fusionner des artistes</title>
+<link rel="icon" type="image/svg+xml" href="/icons/mouflip.svg"><meta name="theme-color" content="#121315">
+<link rel="stylesheet" href="/ui/mou-ui.css?v={{ version|urlencode }}">
+<script src="/ui/mou-ui.js?v={{ version|urlencode }}" defer></script>
+<link rel="stylesheet" href="/ui/apparence.css?v={{ version|urlencode }}">
+<script src="/ui/apparence.js?v={{ version|urlencode }}" defer></script>
+<style>
+    body { padding:16px; }
+    .container { max-width:900px; margin:0 auto; }
+    button, input { font:inherit; }
+    .btn { padding:9px 14px; border:0; border-radius:4px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    .btn.ghost { background:var(--field); color:var(--text); font-weight:500; }
+    .btn.small { padding:6px 10px; font-size:.85rem; }
+    .btn:disabled { opacity:.5; cursor:not-allowed; }
+    .panel { background:var(--card); border-radius:8px; padding:14px; margin-bottom:12px; }
+    .muted { color:var(--muted); font-size:.88rem; }
+    h3 { margin:0 0 8px; font-size:1rem; }
+    input[type=text] { width:100%; box-sizing:border-box; background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:10px; font-size:16px; }
+    .groupe { border:1px solid var(--line); border-radius:6px; padding:10px; margin-top:8px; }
+    .groupe .noms { overflow-wrap:anywhere; }
+    .choix label { display:flex; gap:8px; align-items:center; padding:8px; border-radius:6px; background:var(--field); margin-top:6px; overflow-wrap:anywhere; cursor:pointer; }
+    .choix input { width:20px; height:20px; flex:0 0 auto; }
+    .res { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+    .msg { margin-top:8px; font-size:.9rem; }
+    .msg.err { color:#e07070; } .msg.ok { color:var(--accent); }
+    .hist { display:flex; justify-content:space-between; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); font-size:.88rem; overflow-wrap:anywhere; }
+    @media (max-width:600px) { body { padding:10px; } .btn { padding:11px 14px; } }
+</style>
+</head>
+<body>
+<div class="container">
+    <div id="mou-header" data-app="mouflip" data-prefix="MouFl" data-rest="ip" data-version="{{ version }}" data-settings="1" data-sub="🔗 Fusionner des artistes en double"></div>
+    <p><a href="/">← Retour</a></p>
+
+    <div class="panel muted">Emby crée un artiste pour chaque <b>nom écrit dans les fichiers</b>. Fusionner réécrit ces noms dans les morceaux (Musique, Musique-arrivee) et dans les fiches des clips pour qu'ils portent tous le nom que tu choisis, puis Emby relit ces fichiers. Rien n'est déplacé ni renommé, et chaque fusion peut être annulée. Les prochains morceaux qui arrivent recevront directement le nom choisi.</div>
+
+    <div class="panel" id="fusion">
+        <h3>Ta fusion</h3>
+        <div class="muted" id="vide">Choisis un doublon trouvé plus bas, ou cherche les artistes à réunir.</div>
+        <div class="choix" id="choix"></div>
+        <div class="muted" id="apercu"></div>
+        <div class="res" id="actions" hidden>
+            <button class="btn" id="go" disabled>🔗 Fusionner sous le nom coché</button>
+            <button class="btn ghost" id="vider">Tout enlever</button>
+        </div>
+        <div class="msg" id="msg"></div>
+        <div style="margin-top:12px"><input type="text" id="q" placeholder="Ajouter un artiste : tape son nom…" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+        <div class="res" id="resultats"></div>
+    </div>
+
+    <div class="panel">
+        <h3>Doublons trouvés dans Emby</h3>
+        <div class="muted">Artistes qui ont la même fiche MusicBrainz mais des noms différents.</div>
+        <div id="doublons"><div class="muted">Lecture d'Emby…</div></div>
+    </div>
+
+    <div class="panel">
+        <h3>Fusions déjà faites</h3>
+        <div id="historique" class="muted">—</div>
+    </div>
+</div>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let SEL = [], garder = "", NB = {};
+const post = (u, b) => fetch(u, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(b)}).then(async r => ({ok:r.ok, d:await r.json().catch(() => ({}))}));
+
+function dessiner() {
+    document.getElementById("vide").hidden = SEL.length > 0;
+    document.getElementById("actions").hidden = SEL.length === 0;
+    if (!SEL.some(a => a.nom === garder)) garder = "";
+    document.getElementById("choix").innerHTML = SEL.map((a, i) => `<label><input type="radio" name="garder" value="${i}" ${a.nom === garder ? "checked" : ""}>
+        <span style="flex:1">${esc(a.nom)} <span class="muted">${NB[a.nom] != null ? `· ${NB[a.nom]} fichier${NB[a.nom] > 1 ? "s" : ""}` : ""}</span></span>
+        <button class="btn ghost small" data-enlever="${i}" type="button">✕</button></label>`).join("");
+    document.getElementById("go").disabled = !(SEL.length >= 2 && garder);
+    document.getElementById("go").textContent = garder ? `🔗 Tout réunir sous « ${garder} »` : "🔗 Coche le nom à garder";
+}
+
+async function apercu() {
+    NB = {}; document.getElementById("apercu").textContent = "";
+    if (SEL.length < 2) { dessiner(); return; }
+    document.getElementById("apercu").textContent = "Comptage des fichiers…";
+    const r = await post("/api/fusion/apercu", {ids:SEL.map(a => a.id), noms:SEL.map(a => a.nom)});
+    if (r.ok) {
+        NB = r.d.par_nom;
+        if (!garder) garder = Object.entries(NB).sort((a, b) => b[1] - a[1])[0][0];       // proposé : le nom le plus utilisé
+        const lieux = Object.entries(r.d.lieux).map(([k, v]) => `${v} dans ${k}`).join(", ");
+        document.getElementById("apercu").textContent = `${r.d.elements} fichier${r.d.elements > 1 ? "s" : ""} concerné${r.d.elements > 1 ? "s" : ""} (${lieux}). Coche le nom que tout le monde portera.`;
+    } else document.getElementById("apercu").textContent = r.d.erreur || "Emby ne répond pas.";
+    dessiner();
+}
+
+function ajouter(a) {
+    if (!SEL.some(x => x.id === a.id)) SEL.push(a);
+    document.getElementById("msg").textContent = "";
+    apercu();
+}
+
+async function charger() {
+    const r = await fetch("/api/fusion/doublons"); const d = await r.json();
+    const z = document.getElementById("doublons");
+    if (!r.ok) { z.innerHTML = `<div class="msg err">${esc(d.erreur)}</div>`; return; }
+    const titre = (t, n) => `<div class="muted" style="margin-top:12px;font-weight:600">${t} (${n})</div>`;
+    const nP = d.groupes.filter(g => g.probable).length;
+    z.innerHTML = d.groupes.map((g, i) => (i === 0 && g.probable ? titre("✅ Très probablement le même artiste", nP) : "")
+        + ((i === nP && !g.probable) ? titre("🤔 À vérifier : peut-être un vrai nom de personne ou un autre artiste", d.groupes.length - nP) : "")
+        + `<div class="groupe"><div class="noms">${g.artistes.map(a => `<b>${esc(a.nom)}</b>`).join(" · ")}</div>
+        <div class="res"><button class="btn small" data-groupe="${i}">Préparer la fusion</button>
+        <a class="btn ghost small" href="https://musicbrainz.org/artist/${esc(g.mbid)}" target="_blank" rel="noopener">MusicBrainz</a></div></div>`).join("")
+        || `<div class="muted">Aucun doublon trouvé 🎉</div>`;
+    z.querySelectorAll("[data-groupe]").forEach(b => b.onclick = () => {
+        SEL = d.groupes[b.dataset.groupe].artistes.slice(); garder = "";
+        apercu(); document.getElementById("fusion").scrollIntoView({behavior:"smooth"});
+    });
+    document.getElementById("historique").innerHTML = d.historique.map(h => `<div class="hist"><span>${esc(h.anciens.filter(n => n !== h.nouveau).join(", "))} → <b>${esc(h.nouveau)}</b> · ${h.fichiers} fichier${h.fichiers > 1 ? "s" : ""} · ${new Date(h.quand * 1000).toLocaleString("fr-FR")}${h.annulee ? " · annulée" : ""}</span>
+        ${h.annulee ? "" : `<button class="btn ghost small" data-annuler="${esc(h.fusion)}">↩️ Annuler</button>`}</div>`).join("") || "Aucune pour l'instant.";
+    document.querySelectorAll("[data-annuler]").forEach(b => b.onclick = async () => {
+        if (!confirm("Remettre les noms d'avant dans les fichiers de cette fusion ?")) return;
+        const r = await post("/api/fusion/annuler", {fusion:b.dataset.annuler});
+        alert(r.ok ? `${r.d.fichiers} fichier(s) remis comme avant.` + (r.d.erreurs.length ? `\n${r.d.erreurs.length} en échec.` : "") : (r.d.erreur || "Échec."));
+        charger();
+    });
+}
+
+let minuteur;
+document.getElementById("q").addEventListener("input", ev => {
+    clearTimeout(minuteur);
+    const q = ev.target.value.trim();
+    minuteur = setTimeout(async () => {
+        const z = document.getElementById("resultats");
+        if (q.length < 2) { z.innerHTML = ""; return; }
+        const r = await fetch("/api/fusion/chercher?q=" + encodeURIComponent(q)); const d = await r.json();
+        z.innerHTML = r.ok ? (d.artistes.map((a, i) => `<button class="btn ghost small" data-i="${i}">+ ${esc(a.nom)}</button>`).join("") || '<span class="muted">Aucun artiste de ce nom dans Emby.</span>') : `<span class="msg err">${esc(d.erreur)}</span>`;
+        z.querySelectorAll("[data-i]").forEach(b => b.onclick = () => ajouter(d.artistes[b.dataset.i]));
+    }, 300);
+});
+document.getElementById("choix").addEventListener("click", ev => {
+    const x = ev.target.closest("[data-enlever]");
+    if (x) { ev.preventDefault(); SEL.splice(+x.dataset.enlever, 1); apercu(); }
+});
+document.getElementById("choix").addEventListener("change", ev => { if (ev.target.name === "garder") { garder = SEL[+ev.target.value].nom; dessiner(); } });
+document.getElementById("vider").onclick = () => { SEL = []; garder = ""; NB = {}; document.getElementById("apercu").textContent = ""; dessiner(); };
+document.getElementById("go").onclick = async () => {
+    const autres = SEL.filter(a => a.nom !== garder).map(a => `« ${a.nom} »`).join(", ");
+    if (!confirm(`Réécrire ${autres} en « ${garder} » dans les fichiers ?\n(annulable ensuite)`)) return;
+    const go = document.getElementById("go"); go.disabled = true; go.textContent = "Fusion en cours…";
+    const r = await post("/api/fusion/fusionner", {ids:SEL.map(a => a.id), noms:SEL.map(a => a.nom), garder});
+    const m = document.getElementById("msg");
+    if (r.ok) {
+        m.className = "msg ok";
+        m.textContent = `✅ ${r.d.fichiers} fichier(s) réécrit(s) sous « ${garder} ». Emby relit ces fichiers : les autres noms disparaissent d'ici quelques minutes.`
+            + (r.d.erreurs.length ? ` ${r.d.erreurs.length} fichier(s) en échec : ${r.d.erreurs.slice(0, 3).join(" ; ")}` : "");
+        SEL = []; garder = ""; NB = {}; dessiner(); document.getElementById("apercu").textContent = ""; charger();
+    } else { m.className = "msg err"; m.textContent = r.d.erreur || "Échec."; dessiner(); }
+};
+dessiner();
+charger();
+</script>
+</body>
+</html>

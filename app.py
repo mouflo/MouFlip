@@ -1476,6 +1476,71 @@ def api_arrivee_retirer():
     return jsonify({"ok": True})
 
 
+# ---------- fusion d'artistes en double dans Emby ----------
+from src import fusion  # noqa: E402
+fusion.configurer(BASE_DIR / "data" / "fusions")
+
+
+def _fusion_erreur(e):
+    return jsonify({"erreur": str(e)}), (400 if isinstance(e, ValueError) else 503)
+
+
+@app.route("/fusion-artistes")
+def page_fusion_artistes():
+    return render_template("fusion_artistes.html", version=APP_VERSION)
+
+
+@app.route("/api/fusion/doublons")
+def api_fusion_doublons():
+    try:
+        return jsonify({"groupes": fusion.doublons(EMBY), "historique": fusion.historique()[:30]})
+    except Exception as e:
+        return _fusion_erreur(e)
+
+
+@app.route("/api/fusion/chercher")
+def api_fusion_chercher():
+    q = (request.args.get("q") or "").strip()
+    if len(q) < 2:
+        return jsonify({"artistes": []})
+    try:
+        return jsonify({"artistes": fusion.chercher(EMBY, q)})
+    except Exception as e:
+        return _fusion_erreur(e)
+
+
+@app.route("/api/fusion/apercu", methods=["POST"])
+def api_fusion_apercu():
+    c = request.get_json(silent=True) or {}
+    try:
+        return jsonify(fusion.apercu(EMBY, [str(i) for i in c.get("ids", [])], [str(n) for n in c.get("noms", [])]))
+    except Exception as e:
+        return _fusion_erreur(e)
+
+
+@app.route("/api/fusion/fusionner", methods=["POST"])
+def api_fusion_fusionner():
+    c = request.get_json(silent=True) or {}
+    ids, noms, garder = [str(i) for i in c.get("ids", [])], [str(n) for n in c.get("noms", [])], str(c.get("garder", "")).strip()
+    if len(ids) < 2 or garder not in noms:
+        return jsonify({"erreur": "Choisis au moins deux artistes et le nom à garder."}), 400
+    try:
+        r = fusion.fusionner(EMBY, ids, noms, garder)
+        logger.info("Fusion d'artistes %s → %s : %s fichiers", noms, garder, r["fichiers"])
+        return jsonify(r)
+    except Exception as e:
+        return _fusion_erreur(e)
+
+
+@app.route("/api/fusion/annuler", methods=["POST"])
+def api_fusion_annuler():
+    c = request.get_json(silent=True) or {}
+    try:
+        return jsonify(fusion.annuler(EMBY, str(c.get("fusion", ""))))
+    except Exception as e:
+        return _fusion_erreur(e)
+
+
 @app.route("/api/arrivee/verifie", methods=["POST"])
 def api_arrivee_verifie():
     import json

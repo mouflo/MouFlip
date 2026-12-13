@@ -1,6 +1,8 @@
 # Changelog
 
 ## 13/12/2026
+- Nouvelle page « 🔗 Fusionner des artistes en double » (/fusion-artistes) : doublons d'Emby (même fiche MusicBrainz, noms différents) classés « très probables » / « à vérifier », recherche d'artistes, choix du nom gardé ; les noms sont réécrits dans les étiquettes des morceaux (Musique, Musique-arrivee) et les .nfo des clips, Emby relit les fichiers. Valeurs d'avant dans data/fusions/journal.jsonl : chaque fusion est annulable. Les anciens noms sont retenus et le rangement de Musique-arrivee les remplace tout seul.
+- Rangement de Musique-arrivee : l'artiste de l'album écrit est celui des fichiers déjà dans la Musique (et non le nom du dossier), ce qui créait des artistes en double dans Emby.
 - Musique-arrivee : les NOUVEAUX artistes (absents de la Musique) reçoivent tout seuls leurs images à chaque rangement : folder.jpg, fanart.jpg/fanart1.jpg/fanart2.jpg, logo.png, banner.jpg (la plus aimée sur fanart.tv, sinon TheAudioDB), artist.nfo avec biographie en français d'abord, et la pochette d'un album qui n'en a pas. Jamais de remplacement automatique.
 - Nouvelle page « 🖼️ Images des nouveaux artistes » (/artistes-arrivee) : liste filtrable (à vérifier, image manquante, vérifiés), changer une image parmi les propositions ou envoyer la sienne, retirer, « ✅ C'est bon ». Une image remplacée ou retirée est sauvegardée dans data/sauvegardes/arrivee/.
 

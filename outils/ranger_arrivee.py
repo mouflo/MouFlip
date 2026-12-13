@@ -28,7 +28,7 @@ from mutagen import File as MFile
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.config import load_secrets_env  # noqa: E402
 load_secrets_env()                       # clé fanart.tv
-from src import images_artistes  # noqa: E402
+from src import fusion, images_artistes  # noqa: E402
 from mutagen.id3 import ID3, TALB, TPE2, TRCK, TPOS, TDRC, TXXX, APIC
 from mutagen.mp4 import MP4, MP4FreeForm, MP4Cover
 
@@ -249,8 +249,10 @@ def carte_artistes() -> dict:
     """Identifiant MusicBrainz d'artiste (et nom en minuscules) → nom du dossier dans la Musique."""
     fic = DONNEES / "artistes_musique.json"
     if fic.exists() and time.time() - fic.stat().st_mtime < 86400:
-        return json.loads(fic.read_text())
-    carte = {}
+        carte = json.loads(fic.read_text())
+        if carte.get("_v") == 2:
+            return carte
+    carte = {"_v": 2}
     if MUSIQUE.is_dir():
         for d in sorted(MUSIQUE.iterdir()):
             if not d.is_dir() or d.name.startswith("@"):
@@ -267,6 +269,8 @@ def carte_artistes() -> dict:
                     nom = (m.get("albumartist") or m.get("artist") or [""])[0]
                 except Exception:
                     aid, nom = "", ""
+                if nom:
+                    carte.setdefault("aa:" + d.name, nom)     # le nom d'artiste écrit dans SES fichiers (pas forcément le nom du dossier)
                 if aid:
                     carte.setdefault("id:" + aid, d.name)
                 if nom:
@@ -333,7 +337,8 @@ def traiter(chemin: Path, carte: dict, essai: bool) -> dict:
             folder.write_bytes(pochette)
     elif folder.exists():
         pochette = folder.read_bytes()
-    ecrire(chemin, c, art, pochette)
+    ecrire(chemin, c, carte.get("aa:" + art) or art, pochette)   # même artiste de l'album que ses fichiers : pas de doublon dans Emby
+    fusion.appliquer_alias(chemin)                                  # noms fusionnés dans MouFlip : le nom choisi
     if dest != chemin:
         shutil.move(str(chemin), str(dest))
         lrc = chemin.with_suffix(".lrc")
