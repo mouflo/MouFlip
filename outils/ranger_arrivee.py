@@ -304,6 +304,32 @@ def pochette_rg(rg: str) -> bytes | None:
     return None
 
 
+def une_seule_pochette(album: Path) -> str:
+    """Downtify écrit cover.jpg, le rangement folder.jpg : c'est la même pochette en double. On garde la plus grande (en pixels)
+    sous le nom folder.jpg (son style) ; l'autre va dans data/sauvegardes/pochettes/. Renvoie ce qui a été fait."""
+    from PIL import Image
+    cover, folder = album / "cover.jpg", album / "folder.jpg"
+    if not cover.exists():
+        return ""
+    if not folder.exists():
+        shutil.move(str(cover), str(folder))
+        return "cover.jpg → folder.jpg"
+    def pixels(f):
+        try:
+            with Image.open(f) as im:
+                return im.size[0] * im.size[1]
+        except Exception:
+            return 0
+    sauve = DONNEES.parent / "sauvegardes" / "pochettes" / datetime.now().strftime("%Y-%m-%d") / album.parent.name / album.name
+    sauve.mkdir(parents=True, exist_ok=True)
+    if pixels(cover) > pixels(folder):
+        shutil.move(str(folder), str(sauve / "folder.jpg"))
+        shutil.move(str(cover), str(folder))
+        return "cover.jpg plus grande gardée en folder.jpg"
+    shutil.move(str(cover), str(sauve / "cover.jpg"))
+    return "cover.jpg en double retirée"
+
+
 # ---------- passage ----------
 
 def latin_cles_titre(chemin: Path) -> list:
@@ -414,6 +440,13 @@ def main():
             fic_etat.write_text(json.dumps(etat, ensure_ascii=False, indent=1))
         if bilan:
             print(datetime.now().strftime("%d/%m %H:%M"), "bilan :", bilan, flush=True)
+        if not essai:                                  # une seule pochette par album (cover.jpg de Downtify + folder.jpg)
+            n = 0
+            for cover in ARRIVEE.glob("*/*/cover.jpg"):
+                if "@eaDir" not in cover.parts and time.time() - cover.stat().st_mtime > CALME and une_seule_pochette(cover.parent):
+                    n += 1
+            if n:
+                print(datetime.now().strftime("%d/%m %H:%M"), f"pochettes en double réglées : {n}", flush=True)
         if not essai:                                  # images des nouveaux artistes (portrait, fonds, logo, bannière, biographie)
             try:
                 b_img = images_artistes.passage(ARRIVEE, MUSIQUE, DONNEES, journal=lambda t: print(t, flush=True))

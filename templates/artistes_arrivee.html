@@ -53,10 +53,15 @@
 
     <div class="panel">
         <div class="muted">Les nouveaux artistes (ceux qui n'ont pas encore de dossier dans ta Musique) reçoivent leurs images tout seuls à chaque rangement : portrait, fonds, logo, bannière et biographie. Vérifie-les ici : touche une image pour la changer, puis « ✅ C'est bon ». Une image remplacée ou retirée est d'abord sauvegardée.</div>
+        <div class="recherche-etat" id="etat" style="margin-top:10px;padding:10px;border-radius:6px;background:var(--field)">
+            <span id="etatTxt" class="muted">…</span>
+            <div class="actions"><button class="btn small" id="lancer">🔎 Chercher les images maintenant</button></div>
+        </div>
         <input type="text" id="q" placeholder="Chercher un artiste…" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:10px">
         <div class="filtres" id="filtres">
             <button class="btn ghost small actif" data-f="averifier">À vérifier</button>
             <button class="btn ghost small" data-f="manque">Il manque une image</button>
+            <button class="btn ghost small" data-f="pastrouve">Pas trouvés</button>
             <button class="btn ghost small" data-f="verifie">Vérifiés</button>
             <button class="btn ghost small" data-f="tous">Tous</button>
         </div>
@@ -90,6 +95,7 @@ function garde(a) {
     if (filtre === "averifier") return !a.verifie;
     if (filtre === "manque") return a.manque.length > 0;
     if (filtre === "verifie") return a.verifie;
+    if (filtre === "pastrouve") return !a.traite || !!a.introuvable || !!a.erreur || a.trouve_par === "nom seul";
     return true;
 }
 
@@ -102,20 +108,25 @@ function carte(a) {
     const etat = a.erreur ? "err" : (a.manque.length ? "manque" : "ok");
     const info = [];
     info.push(`${a.morceaux} morceau${a.morceaux > 1 ? "x" : ""}`);
-    if (!a.traite && !a.erreur) info.push("⏳ pas encore cherché");
-    if (a.erreur) info.push("⚠️ source en panne, réessai demain");
+    if (!a.traite && !a.erreur && !a.introuvable) info.push("⏳ pas encore cherché");
+    if (a.erreur) info.push(`⚠️ source en panne, nouvel essai vers ${new Date(a.reessai * 1000).toLocaleTimeString("fr-FR", {hour:"2-digit", minute:"2-digit"})}`);
     info.push(a.bio ? `biographie : ${esc(a.bio)}${a.bio_langue === "en" ? " (en anglais)" : ""}` : (a.nfo ? "pas de biographie" : ""));
     return `<div class="art ${etat}" id="art-${esc(a.dossier)}">
         <div class="tete"><b>${esc(a.dossier)}</b>${a.verifie ? '<span class="pastille">✅ vérifié</span>' : ""}
 </div>
         ${a.manque.length ? `<div class="muted" style="color:#e0a030">Manque : ${a.manque.map(e => NOMS[e]).join(", ")}</div>` : ""}
         <div class="muted">${info.filter(Boolean).join(" · ")}</div>
+        ${a.introuvable ? `<div class="muted" style="color:#e07070">🔍 ${esc(a.introuvable)}.</div>` : ""}
+        ${a.trouve_par === "nom seul" ? `<div class="muted" style="color:#e0a030">Trouvé par le nom seul (ses morceaux n'ont pas d'identifiant) : vérifie que c'est le bon artiste.</div>` : ""}
+        ${(a.introuvable || a.trouve_par === "nom seul") ? `<div class="actions"><input type="text" class="lien" placeholder="Adresse de sa fiche MusicBrainz (facultatif)" style="flex:1;min-width:0;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:8px;font-size:16px"></div>` : ""}
         <div class="imgs">${Object.keys(NOMS).map(e => caseImage(a, e)).join("")}</div>
         <div class="actions">
             ${a.verifie ? `<button class="btn ghost small" data-verif="0" data-a="${esc(a.dossier)}">↩️ À revoir</button>`
                         : `<button class="btn small" data-verif="1" data-a="${esc(a.dossier)}">✅ C'est bon</button>`}
+            <button class="btn ghost small" data-chercher="${esc(a.dossier)}">🔎 ${a.traite ? "Chercher de nouveau" : "Chercher maintenant"}</button>
             ${a.mbid ? `<a class="btn ghost small" href="https://musicbrainz.org/artist/${esc(a.mbid)}" target="_blank" rel="noopener">MusicBrainz</a>` : ""}
         </div>
+        <div class="msg"></div>
         <div class="edition" hidden></div>
     </div>`;
 }
@@ -175,6 +186,16 @@ async function ouvrir(nom, e) {
 document.getElementById("liste").addEventListener("click", async ev => {
     const c = ev.target.closest(".case");
     if (c) { ouvrir(c.dataset.a, c.dataset.e); return; }
+    const ch = ev.target.closest("[data-chercher]");
+    if (ch) {
+        const bloc = ch.closest(".art"), msg = bloc.querySelector(":scope > .msg"), lien = bloc.querySelector(".lien");
+        ch.disabled = true; msg.className = "msg"; msg.textContent = "Recherche sur MusicBrainz, fanart.tv et TheAudioDB… (quelques secondes)";
+        const r = await fetch("/api/arrivee/chercher", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({a:ch.dataset.chercher, lien:lien ? lien.value : ""})});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { msg.className = "msg err"; msg.textContent = d.erreur || "Échec."; ch.disabled = false; return; }
+        await charger();
+        return;
+    }
     const v = ev.target.closest("[data-verif]");
     if (v) {
         await fetch("/api/arrivee/verifie", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({a:v.dataset.a, oui:v.dataset.verif === "1"})});
@@ -189,7 +210,33 @@ document.getElementById("filtres").addEventListener("click", ev => {
     afficher();
 });
 document.getElementById("q").addEventListener("input", afficher);
+
+const heure = t => new Date(t * 1000).toLocaleTimeString("fr-FR", {hour:"2-digit", minute:"2-digit"});
+let etaitEnCours = false, minuteurEtat;
+async function suivre() {
+    clearTimeout(minuteurEtat);
+    let d;
+    try { d = await (await fetch("/api/arrivee/etat")).json(); } catch (e) { minuteurEtat = setTimeout(suivre, 15000); return; }
+    const p = d.progression || {}, txt = document.getElementById("etatTxt"), b = document.getElementById("lancer");
+    if (d.en_cours) {
+        txt.innerHTML = p.total && !p.fin ? `🔄 <b>Recherche en cours</b> : ${p.fait} / ${p.total} artistes${p.artiste ? ` (${esc(p.artiste)})` : ""}`
+                                          : "🔄 <b>Rangement en cours</b> (les images sont cherchées juste après)…";
+        b.disabled = true; b.textContent = "Recherche en cours…";
+    } else {
+        txt.innerHTML = p.fin ? `✅ Dernière recherche finie à ${heure(p.fin)} (${p.total} artiste${p.total > 1 ? "s" : ""} cherché${p.total > 1 ? "s" : ""}). Elle repasse toute seule toutes les ${d.toutes_les} minutes.`
+                              : `Elle passe toute seule toutes les ${d.toutes_les} minutes.`;
+        b.disabled = false; b.textContent = "🔎 Chercher les images maintenant";
+        if (etaitEnCours) charger();
+    }
+    etaitEnCours = d.en_cours;
+    minuteurEtat = setTimeout(suivre, d.en_cours ? 5000 : 30000);
+}
+document.getElementById("lancer").onclick = async () => {
+    await fetch("/api/arrivee/lancer", {method:"POST"});
+    setTimeout(suivre, 1500);
+};
 charger();
+suivre();
 </script>
 </body>
 </html>

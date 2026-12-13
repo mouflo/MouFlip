@@ -27,7 +27,7 @@ AUDIO = {".m4a", ".mp3", ".flac", ".opus", ".ogg"}
 EMPLACEMENTS = {"vignette": ("folder.jpg", "vignette", 0), "fanart": ("fanart.jpg", "fanart", 0), "fanart1": ("fanart1.jpg", "fanart", 1),
                 "fanart2": ("fanart2.jpg", "fanart", 2), "logo": ("logo.png", "logo", 0), "banniere": ("banner.jpg", "banniere", 0)}
 NOMS = {"vignette": "Portrait", "fanart": "Fond 1", "fanart1": "Fond 2", "fanart2": "Fond 3", "logo": "Logo", "banniere": "Bannière"}
-REPRISE_PANNE = 86400            # une panne : on réessaie le lendemain
+REPRISE_PANNE = 2 * 3600         # une panne : on réessaie 2 h plus tard
 REPRISE_MANQUE = 7 * 86400       # des images manquent : on regarde de nouveau chaque semaine (fanart.tv s'enrichit)
 
 
@@ -74,7 +74,51 @@ def present(d: Path) -> dict:
     return sortie
 
 
+METADATA_DOWNTIFY = Path(os.environ.get("ARRIVEE", "/mnt/mouflosyno/Emby-Media/Musique-arrivee")) / ".metadata"
+URL_DOWNTIFY = "/api/arrivee/downtify?n="
+
+
+def _nom_downtify(d: Path) -> str:
+    """Nom sous lequel Downtify range le profil de l'artiste (nom du dossier, sinon artiste de l'album écrit dans les morceaux)."""
+    images = METADATA_DOWNTIFY / "ArtistImage"
+    if not images.is_dir():
+        return ""
+    noms = {f.stem.casefold(): f.stem for f in images.glob("*.jpg")} | \
+           {f.stem.casefold(): f.stem for f in (METADATA_DOWNTIFY / "ArtistData").glob("*.json")}
+    essais = [d.name]
+    for f in _audios(d)[:3]:
+        a = _tags_bruts(f).get("artiste")
+        if a:
+            essais.append(a)
+    return next((noms[e.casefold()] for e in essais if e.casefold() in noms), "")
+
+
+def profil_downtify(d: Path) -> dict:
+    """{photo: chemin ou "", bio: texte ou "", nom} : ce que Downtify a déjà enregistré pour l'artiste (photo Spotify/YouTube Music,
+    bio Apple Music/Deezer dans la langue de son interface). Lecture seule."""
+    nom = _nom_downtify(d)
+    if not nom:
+        return {"photo": "", "bio": "", "nom": ""}
+    photo = METADATA_DOWNTIFY / "ArtistImage" / f"{nom}.jpg"
+    try:
+        bio = (json.loads((METADATA_DOWNTIFY / "ArtistData" / f"{nom}.json").read_text()).get("bio") or "").strip()
+    except (OSError, ValueError):
+        bio = ""
+    return {"photo": str(photo) if photo.exists() else "", "bio": bio, "nom": nom}
+
+
+def photo_downtify(nom: str) -> Path | None:
+    p = METADATA_DOWNTIFY / "ArtistImage" / f"{nom}.jpg"
+    return p if "/" not in nom and nom not in (".", "..") and p.is_file() else None
+
+
 def telecharger(url: str, type_: str) -> tuple[bytes, str]:
+    if url.startswith(URL_DOWNTIFY):                         # photo enregistrée par Downtify : lue sur le disque
+        from urllib.parse import unquote
+        p = photo_downtify(unquote(url[len(URL_DOWNTIFY):]))
+        if not p:
+            raise images_perso.ImageError("Photo de Downtify introuvable.")
+        return images_perso.preparer(type_, p.read_bytes())
     r = requests.get(url, headers={"User-Agent": UA}, timeout=40)
     if r.status_code != 200:
         raise sources.SourceIndisponible(f"{url.split('/')[2]} a répondu {r.status_code}")
@@ -91,10 +135,21 @@ def candidats(mbid: str) -> dict:
             "genre": audiodb.get("genre") or (fiche.get("genres") or [""])[0], "fanart_cle": fanart.get("cle", False)}
 
 
+def _ajouter_downtify(cands: dict, prof: dict) -> dict:
+    """La photo de Downtify devient une proposition de portrait, après celles de fanart.tv et TheAudioDB."""
+    if prof.get("photo"):
+        from urllib.parse import quote
+        cands.setdefault("vignette", []).append({"url": URL_DOWNTIFY + quote(prof["nom"]), "source": "Downtify"})
+    return cands
+
+
 def equiper(d: Path, mbid: str, chemin_final: str) -> dict:
     """Pose les images manquantes d'un artiste (jamais de remplacement). Retourne la fiche à garder."""
     infos = candidats(mbid)
-    cands = infos["candidats"]
+    prof = profil_downtify(d)
+    cands = _ajouter_downtify(infos["candidats"], prof)
+    if prof["bio"] and infos["bio"][1] != "fr":              # bio française de Downtify avant une bio en anglais
+        infos["bio"] = (prof["bio"], "fr", "Downtify")
     deja = present(d)
     poses, erreurs = {}, []
     for emp, (fichier, type_, rang) in EMPLACEMENTS.items():
@@ -159,14 +214,118 @@ def _lire(fic: Path, defaut):
         return defaut
 
 
+class Introuvable(Exception):
+    pass
+
+
+def equiper_downtify_seul(d: Path, chemin_final: str) -> dict:
+    """Artiste introuvable sur MusicBrainz : portrait et bio d'après Downtify s'il en a (jamais de remplacement)."""
+    prof = profil_downtify(d)
+    poses = {}
+    if prof["photo"] and not present(d)["vignette"]:
+        try:
+            octets, _ = images_perso.preparer("vignette", Path(prof["photo"]).read_bytes())
+            (d / "folder.jpg").write_bytes(octets)
+            poses["vignette"] = {"url": URL_DOWNTIFY + prof["nom"], "source": "Downtify"}
+        except (OSError, images_perso.ImageError):
+            pass
+    if prof["bio"] and not (d / "artist.nfo").exists():
+        (d / "artist.nfo").write_text(nfo.nfo_artiste(d.name, "", "", "", "", prof["bio"], "", chemin_final, genre_defaut=""), encoding="utf-8")
+    cands = _ajouter_downtify({}, prof)
+    return {"poses": poses, "candidats": cands, "manque": [e for e, v in present(d).items() if not v],
+            "bio_source": "Downtify" if prof["bio"] else "", "bio_langue": "fr" if prof["bio"] else ""}
+
+
+def _albums_du_dossier(d: Path) -> set:
+    from src.noms import normaliser
+    return {normaliser(x.name) for x in d.iterdir() if x.is_dir() and not x.name.startswith(("@", "."))} - {""}
+
+
+def mbid_par_nom(d: Path) -> tuple[str, str]:
+    """(identifiant, comment) pour un artiste dont les morceaux n'ont pas d'identifiant MusicBrainz : recherche par son NOM.
+    Un artiste du même nom (ou alias) dont un album porte le nom d'un dossier d'album : « nom et album » (sûr) ; sinon un seul
+    artiste de ce nom : « nom seul » (à vérifier). Plusieurs homonymes sans album commun, ou aucun : Introuvable."""
+    from src.noms import normaliser
+    exacts = [a for a in sources.chercher_groupes(d.name, limite=10) if a.get("exact")]
+    if not exacts:
+        raise Introuvable("aucun artiste de ce nom sur MusicBrainz")
+    albums = _albums_du_dossier(d)
+    if albums:
+        bons = []
+        for a in exacts[:5]:
+            rgs = sources._get(f"{sources.MB}/release-group", {"artist": a["mbid"], "limit": 100, "fmt": "json"}) or {}
+            titres = {normaliser(r.get("title", "")) for r in rgs.get("release-groups", [])}
+            if albums & titres:
+                bons.append(a)
+        if len(bons) == 1:
+            return bons[0]["mbid"], "nom et album"
+    if len(exacts) == 1:
+        return exacts[0]["mbid"], "nom seul"
+    raise Introuvable(f"{len(exacts)} artistes portent ce nom sur MusicBrainz : colle l'adresse de sa fiche")
+
+
+def maj_fiche(donnees: Path, nom: str, fiche: dict | None):
+    """Écrit (ou retire) la fiche d'un artiste dans artistes.json sous verrou : l'appli et le passage automatique y écrivent tous deux."""
+    import fcntl
+    donnees.mkdir(parents=True, exist_ok=True)
+    with open(donnees / "artistes.verrou", "w") as v:
+        fcntl.flock(v, fcntl.LOCK_EX)
+        fic = donnees / "artistes.json"
+        fiches = _lire(fic, {})
+        if fiche is None:
+            fiches.pop(nom, None)
+        else:
+            fiches[nom] = fiche
+        tmp = fic.with_suffix(".partiel")
+        tmp.write_text(json.dumps(fiches, ensure_ascii=False, indent=1))
+        os.replace(tmp, fic)
+
+
+def chercher_un(d: Path, musique: Path, donnees: Path, mbid: str = "") -> dict:
+    """Recherche des images d'UN artiste tout de suite (bouton de la page) ; mbid donné = fiche MusicBrainz choisie par elle."""
+    f = _lire(donnees / "artistes.json", {}).get(d.name) or {}
+    comment = "fiche choisie" if mbid else ""
+    try:
+        if not mbid:
+            mbid = mbid_du_dossier(d)
+            comment = "identifiant des morceaux" if mbid else ""
+        if not mbid:
+            mbid, comment = mbid_par_nom(d)
+        r = equiper(d, mbid, str(musique / d.name))
+        r["trouve_par"] = comment
+    except Introuvable as e:
+        r = {**{k: v for k, v in f.items() if k not in ("erreur",)}, "introuvable": str(e), "essai": time.time()}
+        r.update(equiper_downtify_seul(d, str(musique / d.name)))   # introuvable ailleurs : la photo et la bio de Downtify quand même
+    except Exception as e:                                   # panne d'une source : jamais « rien trouvé »
+        r = {**f, "mbid": mbid, "erreur": f"{e.__class__.__name__}: {e}"[:200], "essai": time.time()}
+    maj_fiche(donnees, d.name, r)
+    return r
+
+
+def _a_chercher(f: dict) -> bool:
+    maintenant = time.time()
+    if f.get("erreur"):
+        return maintenant - (f.get("essai") or 0) >= REPRISE_PANNE
+    if f.get("introuvable"):
+        return maintenant - (f.get("essai") or 0) >= REPRISE_MANQUE
+    if f.get("quand"):
+        return bool(f.get("manque")) and maintenant - f["quand"] >= REPRISE_MANQUE
+    return True
+
+
+def _progression(donnees: Path, **etat):
+    (donnees / "images_etat.json").write_text(json.dumps(etat, ensure_ascii=False))
+
+
 def passage(arrivee: Path, musique: Path, donnees: Path, journal=print) -> dict:
-    """Équipe les nouveaux artistes de l'arrivée (fiches gardées dans data/arrivee/artistes.json)."""
-    fic = donnees / "artistes.json"
-    fiches = _lire(fic, {})
+    """Équipe les nouveaux artistes de l'arrivée (fiches dans data/arrivee/artistes.json, avancement dans images_etat.json)."""
+    fiches = _lire(donnees / "artistes.json", {})
+    dossiers = [x for x in sorted(arrivee.iterdir()) if x.is_dir() and not x.name.startswith(("@", "."))
+                and not (musique / x.name).exists()]              # artiste déjà dans la Musique : il a ses images
+    a_faire = [d for d in dossiers if _a_chercher(fiches.get(d.name) or {})]
+    debut = time.time()
     bilan = {}
-    for d in sorted(x for x in arrivee.iterdir() if x.is_dir() and not x.name.startswith("@")):
-        if (musique / d.name).exists():
-            continue                                         # artiste déjà dans la Musique : il a ses images
+    for k, d in enumerate(dossiers):
         try:
             pochettes = pochettes_albums(d, musique)
         except Exception as e:
@@ -174,28 +333,18 @@ def passage(arrivee: Path, musique: Path, donnees: Path, journal=print) -> dict:
             journal(f"pochettes {d.name} : {e}")
         if pochettes:
             journal(f"pochette            {d.name} : {', '.join(pochettes)}")
-        f = fiches.get(d.name) or {}
-        if f.get("erreur"):
-            if time.time() - (f.get("essai") or 0) < REPRISE_PANNE:
-                continue
-        elif f.get("quand") and (not f.get("manque") or time.time() - f["quand"] < REPRISE_MANQUE):
-            continue
-        mbid = mbid_du_dossier(d)
-        if not mbid:
-            continue                                         # morceaux pas encore rangés (sans identifiant) : plus tard
-        try:
-            r = equiper(d, mbid, str(musique / d.name))
-        except Exception as e:                               # panne d'une source : jamais « rien trouvé »
-            fiches[d.name] = {**f, "mbid": mbid, "erreur": f"{e.__class__.__name__}: {e}"[:200], "essai": time.time()}
-            bilan["erreur"] = bilan.get("erreur", 0) + 1
-            journal(f"images erreur       {d.name} : {fiches[d.name]['erreur']}")
-        else:
-            fiches[d.name] = r
-            bilan["equipe"] = bilan.get("equipe", 0) + 1
-            if r["poses"]:
-                journal(f"images              {d.name} : {', '.join(NOMS[e] for e in r['poses'])}"
-                        + (f" (manque : {', '.join(NOMS[e] for e in r['manque'])})" if r["manque"] else ""))
-        fic.write_text(json.dumps(fiches, ensure_ascii=False, indent=1))
+    for k, d in enumerate(a_faire):
+        _progression(donnees, debut=debut, fait=k, total=len(a_faire), artiste=d.name)
+        r = chercher_un(d, musique, donnees)
+        cle = "erreur" if r.get("erreur") else ("introuvable" if r.get("introuvable") else "equipe")
+        bilan[cle] = bilan.get(cle, 0) + 1
+        if r.get("erreur") or r.get("introuvable"):
+            journal(f"images {cle:13} {d.name} : {r.get('erreur') or r.get('introuvable')}")
+        elif r.get("poses"):
+            journal(f"images              {d.name} : {', '.join(NOMS[e] for e in r['poses'])}"
+                    + (f" (manque : {', '.join(NOMS[e] for e in r['manque'])})" if r["manque"] else "")
+                    + (f" [trouvé par {r['trouve_par']}]" if r.get("trouve_par", "").startswith("nom") else ""))
+    _progression(donnees, debut=debut, fin=time.time(), fait=len(a_faire), total=len(a_faire), bilan=bilan)
     return bilan
 
 

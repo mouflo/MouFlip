@@ -1378,7 +1378,7 @@ def api_arrivee_artistes():
     if not ARRIVEE.is_dir():
         return jsonify({"erreur": "Le dossier Musique-arrivee est introuvable (NAS pas monté ?)."}), 503
     fiches, verifies, sortie = _lire_json_arrivee(DONNEES_ARRIVEE / "artistes.json", {}), _verifies(), []
-    for d in sorted((x for x in ARRIVEE.iterdir() if x.is_dir() and not x.name.startswith("@")), key=lambda x: x.name.lower()):
+    for d in sorted((x for x in ARRIVEE.iterdir() if x.is_dir() and not x.name.startswith(("@", "."))), key=lambda x: x.name.lower()):
         if (MUSIQUE / d.name).exists():
             continue
         f = fiches.get(d.name) or {}
@@ -1387,8 +1387,72 @@ def api_arrivee_artistes():
                        "dates": {e: int((d / n).stat().st_mtime) for e, n in pres.items() if n},
                        "manque": [e for e, v in pres.items() if not v], "bio": f.get("bio_source", ""), "bio_langue": f.get("bio_langue", ""),
                        "nfo": (d / "artist.nfo").exists(), "erreur": f.get("erreur", ""), "traite": bool(f.get("quand")),
+                       "introuvable": f.get("introuvable", ""), "trouve_par": f.get("trouve_par", ""),
+                       "reessai": int((f.get("essai") or 0) + images_artistes.REPRISE_PANNE) if f.get("erreur") else 0,
                        "verifie": bool(verifies.get(d.name)), "morceaux": _nb_morceaux(d)})
     return jsonify({"artistes": sortie, "noms": images_artistes.NOMS})
+
+
+def _rangement_en_cours() -> bool:
+    v = DONNEES_ARRIVEE / "verrou"
+    return v.exists() and time.time() - v.stat().st_mtime < 6 * 3600
+
+
+_LANCEMENT = {"fil": None}
+
+
+@app.route("/api/arrivee/etat")
+def api_arrivee_etat():
+    e = _lire_json_arrivee(DONNEES_ARRIVEE / "images_etat.json", {})
+    return jsonify({"en_cours": _rangement_en_cours() or bool(_LANCEMENT["fil"] and _LANCEMENT["fil"].is_alive()),
+                    "progression": e, "toutes_les": 30})
+
+
+@app.route("/api/arrivee/lancer", methods=["POST"])
+def api_arrivee_lancer():
+    """Passage de rangement + recherche d'images tout de suite (sans attendre le prochain passage automatique)."""
+    if _rangement_en_cours() or (_LANCEMENT["fil"] and _LANCEMENT["fil"].is_alive()):
+        return jsonify({"ok": True, "deja": True})
+
+    def lancer():
+        with open("/var/log/mouflip-arrivee.log", "a") as journal:
+            subprocess.run(["nice", "-n", "10", sys.executable, str(BASE_DIR / "outils" / "ranger_arrivee.py")],
+                           cwd=BASE_DIR, stdout=journal, stderr=subprocess.STDOUT, timeout=6 * 3600)
+
+    _LANCEMENT["fil"] = threading.Thread(target=lancer, daemon=True, name="rangement-arrivee-bouton")
+    _LANCEMENT["fil"].start()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/arrivee/downtify")
+def api_arrivee_downtify():
+    """Photo d'artiste déjà enregistrée par Downtify (aperçu dans la page)."""
+    from flask import abort, send_file
+    p = images_artistes.photo_downtify(request.args.get("n", ""))
+    if not p:
+        abort(404)
+    return send_file(p, max_age=3600)
+
+
+@app.route("/api/arrivee/chercher", methods=["POST"])
+def api_arrivee_chercher():
+    """Recherche des images d'UN artiste tout de suite ; « lien » = adresse de sa fiche MusicBrainz (homonymes, nom introuvable)."""
+    c = request.get_json(silent=True) or {}
+    try:
+        d = images_artistes.dossier_sur(ARRIVEE, c.get("a", ""))
+    except ValueError as e:
+        return jsonify({"erreur": str(e)}), 400
+    mbid = ""
+    if (c.get("lien") or "").strip():
+        mbid = sources.mbid_dans(c["lien"])
+        if not mbid:
+            return jsonify({"erreur": "Ce n'est pas une adresse de fiche MusicBrainz (musicbrainz.org/artist/…)."}), 400
+    r = images_artistes.chercher_un(d, MUSIQUE, DONNEES_ARRIVEE, mbid)
+    if r.get("erreur"):
+        return jsonify({"erreur": f"Source en panne : {r['erreur']}. Réessaie plus tard."}), 503
+    if r.get("introuvable"):
+        return jsonify({"erreur": f"Introuvable : {r['introuvable']}."}), 404
+    return jsonify({"ok": True, "manque": r.get("manque", []), "trouve_par": r.get("trouve_par", "")})
 
 
 @app.route("/api/arrivee/image")
