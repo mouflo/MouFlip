@@ -241,6 +241,7 @@ def fusionner(emby, ids: list[str], anciens_noms: list[str], nouveau: str, journ
         dossiers = renommer_et_noter(emby, nouveau, fusion_id)
     except Exception as ex:
         dossiers = {"dossiers": [], "fichiers": [], "conflits": [], "erreur": str(ex)}
+    deux_analyses(emby)
     h = _lire(d / "historique.json", [])
     if h and h[0]["fusion"] == fusion_id:
         h[0]["dossiers"] = len(dossiers["dossiers"])
@@ -300,11 +301,7 @@ def annuler(emby, fusion_id: str) -> dict:
         h["annulee"] = int(time.time())
         (d / "historique.json").write_text(json.dumps(hist, ensure_ascii=False, indent=1))
     relire_emby(emby, [l["emby"] for l in a_faire if l.get("emby")])
-    if not all(l.get("emby") for l in a_faire if "deplace" not in l) or any("deplace" in l for l in a_faire):          # anciennes lignes sans identifiant Emby : analyse de la bibliothèque
-        try:
-            emby._request("POST", "/Library/Refresh")
-        except Exception:
-            pass
+    deux_analyses(emby)
     return {"fichiers": faits, "erreurs": erreurs}
 
 
@@ -455,8 +452,31 @@ def renommer_et_noter(emby, nouveau: str, fusion_id: str, essai: bool = False) -
             journal.write(json.dumps({"fusion": fusion_id, "deplace": a}, ensure_ascii=False) + "\n")
     carte = Path(__file__).resolve().parent.parent / "data" / "arrivee" / "artistes_musique.json"
     carte.unlink(missing_ok=True)                            # le rangement relit les noms de dossiers de la Musique
-    try:
-        emby._request("POST", "/Library/Refresh")           # nouveaux chemins : Emby doit analyser la bibliothèque
-    except Exception:
-        pass
     return r
+
+
+def deux_analyses(emby):
+    """Analyse de la bibliothèque, puis une seconde quand la première est finie : la première voit les nouveaux chemins,
+    la seconde retire les fiches d'artiste restées vides (vu le 13/12 : « Sunmi (선미) » ne disparaissait qu'à la 2e)."""
+    import threading
+
+    def en_cours():
+        try:
+            return any(t.get("Name") == "Scan media library" and t.get("State") == "Running"
+                       for t in emby._request("GET", "/ScheduledTasks").json())
+        except Exception:
+            return False
+
+    def travail():
+        for _ in range(2):
+            try:
+                emby._request("POST", "/Library/Refresh")
+            except Exception:
+                return
+            time.sleep(20)
+            for _ in range(180):                            # 30 min au plus
+                if not en_cours():
+                    break
+                time.sleep(10)
+
+    threading.Thread(target=travail, daemon=True, name="emby-analyses").start()
